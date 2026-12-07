@@ -59,6 +59,7 @@ CLOSED: [2026-11-24 Tue 07:51]
 :END:
 
 [[file:docs/plans/2026-11-21-sample-identity-check.md]]
+- [2026-12-07 Mon] The plan file was replaced by a version revised over five rounds of blind critique and fixes; Jeff accepted it in Claude session "da-rounds-mode". The largest change: Somalier no longer goes into the shared conda file, which would have made Snakemake rerun every EM-seq rule in the breast, MPNST and duet wrappers. Rounds data: =~/.claude/docs/calibration/devils-advocate/2026-12-rounds/identity/=.
 
 ** [[id:bda70cff-0713-4e32-8da1-ee83924b8f00][README]]
 ** [[elisp:(let ((window-config (current-window-configuration))) (async-shell-command "bash ~/repos/emseq/tools/shell/org_update.sh") (set-window-configuration window-config))][org update]]

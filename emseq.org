@@ -9737,6 +9737,7 @@ done > "$ROOT/subsample_check.txt"
 echo done > "$ROOT/prep_finished"
 #+end_src
 
+The input-independent fraction rises with the number of pairs examined. A fit made at one depth therefore holds only at that depth, and a projection to another depth refits the intercept there.
 ** Reference
 :PROPERTIES:
 :ID:       9bfe7d90-1d29-4d71-80be-d1b69d09ecf5

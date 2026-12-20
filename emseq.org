@@ -10,25 +10,26 @@
 
 *TANGLE NOTE (2026-03-25):* All divergences from 2026-03-24 resolved (rule_threads, mosdepth quantize, wildcard constraints, haplotype deps). Org source and tangled files are in sync.
 
-- [2026-11-24 Tue] Claude session "emseq-read-end-validation": [[elisp:(start-process "claude-resume" nil (expand-file-name "~/.claude/bin/claude-resume") "acacea49-0f2d-481e-ac99-c9d2cf4ccfef" "/home/jeszyman/repos/emseq")][resume]]
-- [2026-11-27 Fri] Claude session "emseq-control-alignment": [[elisp:(start-process "claude-resume" nil (expand-file-name "~/.claude/bin/claude-resume") "acacea49-0f2d-481e-ac99-c9d2cf4ccfef" "/home/jeszyman/repos/emseq")][resume]]
+- Claude sessions
+  - [2026-11-27 Fri] "emseq-control-alignment": [[elisp:(start-process "claude-resume" nil (expand-file-name "~/.claude/bin/claude-resume") "acacea49-0f2d-481e-ac99-c9d2cf4ccfef" "/home/jeszyman/repos/emseq")][resume]]
+  - [2026-11-24 Tue] "emseq-read-end-validation": [[elisp:(start-process "claude-resume" nil (expand-file-name "~/.claude/bin/claude-resume") "acacea49-0f2d-481e-ac99-c9d2cf4ccfef" "/home/jeszyman/repos/emseq")][resume]]
 
 ** Plans
 :PROPERTIES:
 :TODO_SET: plans
 :PLANS_SINCE: [2026-09-25 Fri]
 :END:
-*** COMPLETE EM-seq analysis module
+*** DONE_PLAN EM-seq analysis module
 :PROPERTIES:
 :ID:       85db17f4-f22f-4445-84e8-e1433b885364
 :END:
 [[file:docs/superpowers/plans/2026-03-16-analysis-module-plan.md]]
-*** COMPLETE Snakemake config-contract tool
+*** DONE_PLAN Snakemake config-contract tool
 :PROPERTIES:
 :ID:       cea4afb9-72be-4ff2-9ba8-f4dde895e006
 :END:
 [[file:docs/superpowers/plans/2026-06-09-snakemake-config-contract.md]]
-*** COMPLETE JEEPERS test on one deep plasma library
+*** DONE_PLAN JEEPERS test on one deep plasma library
 CLOSED: [2026-11-21 Sat 07:26]
 :PROPERTIES:
 :ID:       be04fd25-2136-45dc-8ca2-440513a14620
@@ -40,7 +41,7 @@ CLOSED: [2026-11-21 Sat 07:26]
 
 [[file:docs/plans/2026-11-20-jeepers-test.md]]
 
-*** COMPLETE Validation tier: read-end handling
+*** DONE_PLAN Validation tier: read-end handling
 CLOSED: [2026-11-24 Tue 07:51]
 :PROPERTIES:
 :ID:       99e53181-4b7d-4854-9a58-92868846be3c
@@ -53,7 +54,7 @@ CLOSED: [2026-11-24 Tue 07:51]
 [[file:docs/plans/2026-11-20-validation-tier-end-handling.md]]
 
 - [2026-11-20 Fri] MethylDackel 0.6.1 end bounds, from [[file:tests/unit/test_methyldackel_bounds.py][tests/unit/test_methyldackel_bounds.py]]: bounds and =mbias= positions count along the stored alignment, not the sequencing cycle. NEB's flags (=--nOT 0,0,0,5 --nOB 0,0,5,0=) both mask the first sequenced bases of read 2, 4 bases on original-top pairs and 5 on original-bottom pairs. Where mates overlap, a base masked in read 2 is still called from read 1, so the flags remove nothing on a fragment shorter than the read.
-*** FUTURE Sample identity check from SNP genotypes
+*** QUEUED_PLAN Sample identity check from SNP genotypes
 :PROPERTIES:
 :ID:       592d6186-5eb4-4df3-8553-19a6e1bcc935
 :END:
@@ -9737,7 +9738,422 @@ done > "$ROOT/subsample_check.txt"
 echo done > "$ROOT/prep_finished"
 #+end_src
 
+*** Library complexity by input mass
+
+The duplicate fraction of EM-seq libraries sequenced to one depth is fitted against the cfDNA mass that went into the preparation, to estimate the distinct fragments a library holds per nanogram of input. The inputs for a library are two counts taken at that depth, the read pairs examined and the pairs marked as PCR duplicates, and its recorded input mass. Pairs marked by sequence include independent fragments that share both ends, and their rate does not depend on input. The fit is therefore a least-squares line of duplicate fraction on the reciprocal of input mass. Its intercept is the input-independent fraction, and its slope gives the distinct fragments per nanogram as the pairs examined divided by twice the slope. A library size from the Lander-Waterman relation, as in Picard's estimated library size, is tabulated as well. It counts all marked pairs as PCR copies and so understates the size.
+
 The input-independent fraction rises with the number of pairs examined. A fit made at one depth therefore holds only at that depth, and a projection to another depth refits the intercept there.
+
+**** Fit script
+
+#+begin_src python :tangle ./scripts/emseq_validation_complexity_input.py
+#!/usr/bin/env python3
+"""Fit EM-seq duplicate fraction against cfDNA input mass across a cohort.
+
+For each library, reads the pairs examined and the PCR duplicate pairs marked
+at one sequencing depth. Fits the duplicate fraction on the reciprocal of
+input mass, which separates the input-independent fraction of marked pairs
+from the part that falls with input and gives distinct fragments per ng. Also
+tabulates a Lander-Waterman library size per library.
+
+Exit codes: 0 success, 1 runtime failure, 2 bad arguments or inputs.
+"""
+import argparse
+import csv
+import json
+import math
+import sys
+from pathlib import Path
+
+# ==============================================================================
+# Constants
+# ==============================================================================
+
+# Columns read from each library's count table.
+READS_COL = "reads_after_trim"
+DUP_COL = "pcr_duplicate_pairs"
+
+# ==============================================================================
+# Arguments
+# ==============================================================================
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--key", required=True,
+                   help="TSV with one row per library: sample_id, input_ng, and optionally pcr_cycles")
+    p.add_argument("--counts-dir", required=True,
+                   help="directory holding <sample_id>/<counts-name> for each library")
+    p.add_argument("--counts-name", default="sample_stats.tsv",
+                   help="count table name: one header row and one data row with "
+                        f"{READS_COL} (reads, two per pair) and {DUP_COL}")
+    p.add_argument("--at-pairs", type=float, nargs="+", default=[100e6, 206e6],
+                   help="read-pair depths at which to predict distinct fragments")
+    p.add_argument("--preseq-dir",
+                   help="directory holding <sample_id>.lc_extrap.txt from preseq lc_extrap; when given, "
+                        "the duplicate fraction preseq expects at --preseq-depth is fitted as well")
+    p.add_argument("--preseq-depth", type=float, default=100e6,
+                   help="read-pair depth at which preseq's expected duplicate fraction is taken")
+    p.add_argument("--out-dir", required=True, help="directory for the tables and the figure")
+    p.add_argument("--no-figure", action="store_true", help="write the tables only")
+    return p.parse_args(argv)
+
+
+# ==============================================================================
+# Library size
+# ==============================================================================
+
+
+def distinct_at(library_size, pairs):
+    """Distinct fragments expected after sequencing PAIRS pairs of a library."""
+    return library_size * (1.0 - math.exp(-pairs / library_size))
+
+
+def library_size(pairs, distinct):
+    """Solve distinct = C * (1 - exp(-pairs / C)) for C by bisection.
+
+    Returns None when no duplicate was seen, since the relation then has no
+    finite solution.
+    """
+    if not 0 < distinct < pairs:
+        return None
+    lo, hi = distinct, distinct
+    while distinct_at(hi, pairs) < distinct:
+        hi *= 2.0
+        if hi > 1e15:
+            return None
+    for _ in range(200):
+        mid = (lo + hi) / 2.0
+        if distinct_at(mid, pairs) < distinct:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2.0
+
+
+# ==============================================================================
+# Inputs
+# ==============================================================================
+
+
+def read_key(path):
+    with open(path, newline="") as fh:
+        rows = list(csv.DictReader(fh, delimiter="\t"))
+    if not rows or "sample_id" not in rows[0] or "input_ng" not in rows[0]:
+        sys.exit(f"error: {path} needs the columns sample_id and input_ng")
+    return rows
+
+
+def read_counts(path):
+    with open(path, newline="") as fh:
+        rows = list(csv.DictReader(fh, delimiter="\t"))
+    if len(rows) != 1 or READS_COL not in rows[0] or DUP_COL not in rows[0]:
+        raise ValueError(f"{path}: expected one row with {READS_COL} and {DUP_COL}")
+    return float(rows[0][READS_COL]) / 2.0, float(rows[0][DUP_COL])
+
+
+def to_float(text):
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def read_preseq(path):
+    """(pairs sequenced, expected distinct fragments) rows of a preseq lc_extrap table."""
+    curve = []
+    with open(path) as fh:
+        next(fh)
+        for line in fh:
+            total, expected = line.split("\t")[:2]
+            curve.append((float(total), float(expected)))
+    return curve
+
+
+def preseq_distinct(curve, pairs):
+    """Expected distinct fragments at PAIRS, interpolated between the table's rows.
+
+    Returns None when PAIRS lies beyond the table.
+    """
+    for (x0, y0), (x1, y1) in zip(curve, curve[1:]):
+        if x0 <= pairs <= x1:
+            return y0 + (y1 - y0) * (pairs - x0) / (x1 - x0)
+    return None
+
+
+def add_preseq(rec, preseq_dir, at_pairs, depth):
+    """Add preseq's expected distinct fragments and duplicate fraction to one record."""
+    path = Path(preseq_dir) / f"{rec['sample_id']}.lc_extrap.txt"
+    curve = read_preseq(path) if path.exists() else []
+    for n in at_pairs:
+        rec[f"preseq_distinct_at_{int(n / 1e6)}M"] = preseq_distinct(curve, n)
+    at_depth = preseq_distinct(curve, depth)
+    rec["preseq_pairs"] = depth if at_depth else None
+    rec["preseq_duplicate_fraction"] = 1.0 - at_depth / depth if at_depth else None
+
+
+def build_table(key_rows, counts_dir, counts_name, at_pairs, preseq_dir=None, preseq_depth=100e6):
+    """One record per library that has a count table."""
+    records, missing = [], []
+    for row in key_rows:
+        path = Path(counts_dir) / row["sample_id"] / counts_name
+        if not path.exists():
+            missing.append(row["sample_id"])
+            continue
+        pairs, dups = read_counts(path)
+        distinct = pairs - dups
+        size = library_size(pairs, distinct)
+        rec = {
+            "sample_id": row["sample_id"],
+            "input_ng": to_float(row.get("input_ng")),
+            "pcr_cycles": to_float(row.get("pcr_cycles")),
+            "pairs": pairs,
+            "pcr_duplicate_pairs": dups,
+            "duplicate_fraction": dups / pairs if pairs else None,
+            "library_size": size,
+        }
+        for n in at_pairs:
+            rec[f"distinct_at_{int(n / 1e6)}M"] = distinct_at(size, n) if size else None
+        if preseq_dir:
+            add_preseq(rec, preseq_dir, at_pairs, preseq_depth)
+        records.append(rec)
+    return records, missing
+
+
+# ==============================================================================
+# Fit
+# ==============================================================================
+
+
+def least_squares(pts):
+    """Slope, intercept, and their standard errors for (x, y) points."""
+    n = len(pts)
+    if n < 3:
+        return {"n": n}
+    mx = sum(x for x, _ in pts) / n
+    my = sum(y for _, y in pts) / n
+    sxx = sum((x - mx) ** 2 for x, _ in pts)
+    sxy = sum((x - mx) * (y - my) for x, y in pts)
+    syy = sum((y - my) ** 2 for _, y in pts)
+    if sxx == 0 or syy == 0:
+        return {"n": n}
+    slope = sxy / sxx
+    intercept = my - slope * mx
+    resid = [y - (intercept + slope * x) for x, y in pts]
+    resid_sd = math.sqrt(sum(e * e for e in resid) / (n - 2))
+    return {"n": n, "slope": slope, "intercept": intercept, "r_squared": sxy * sxy / (sxx * syy),
+            "residual_sd": resid_sd, "slope_se": resid_sd / math.sqrt(sxx),
+            "intercept_se": resid_sd * math.sqrt(1.0 / n + mx * mx / sxx)}
+
+
+def fit_floor(records, depth_tolerance=0.1, fraction_key="duplicate_fraction", pairs_key="pairs"):
+    """Least-squares line of duplicate fraction on 1 / input mass.
+
+    Uses the libraries whose pairs examined lie within DEPTH_TOLERANCE of the
+    cohort median, since the duplicate fraction rises with depth. The intercept
+    is the fraction of marked pairs that does not depend on input. The slope
+    gives distinct fragments per ng as median pairs / (2 * slope), the
+    low-duplication limit of the Lander-Waterman relation.
+    """
+    usable = [r for r in records if r["input_ng"] and r["input_ng"] > 0
+              and r.get(pairs_key) and r.get(fraction_key) is not None]
+    if len(usable) < 3:
+        return {"n": len(usable)}
+    median_pairs = sorted(r[pairs_key] for r in usable)[len(usable) // 2]
+    pts = [(1.0 / r["input_ng"], r[fraction_key]) for r in usable
+           if abs(r[pairs_key] - median_pairs) <= depth_tolerance * median_pairs]
+    fit = least_squares(pts)
+    fit["median_pairs"] = median_pairs
+    if fit.get("slope", 0) > 0:
+        fit["fragments_per_ng"] = median_pairs / (2.0 * fit["slope"])
+    return fit
+
+
+def fit_loglog(records):
+    """Least-squares line of log10 library size on log10 input mass."""
+    return least_squares([(math.log10(r["input_ng"]), math.log10(r["library_size"])) for r in records
+                          if r["input_ng"] and r["input_ng"] > 0 and r["library_size"]])
+
+
+# ==============================================================================
+# Outputs
+# ==============================================================================
+
+
+def write_table(records, path):
+    cols = list(records[0].keys())
+    with open(path, "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols, delimiter="\t")
+        w.writeheader()
+        for r in records:
+            w.writerow({k: ("" if v is None else v) for k, v in r.items()})
+
+
+def draw_figure(records, fit, path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    pts = [r for r in records if r["input_ng"] and r["input_ng"] > 0 and r["library_size"]]
+    x = [r["input_ng"] for r in pts]
+    preseq = fit.get("preseq_floor_model")
+    ncol = 3 if preseq else 2
+    fig, axes = plt.subplots(1, ncol, figsize=(5 * ncol, 4.2))
+    if preseq:
+        seen = [r for r in pts if r.get("preseq_duplicate_fraction") is not None]
+        xp = [r["input_ng"] for r in seen]
+        axes[2].scatter(xp, [100 * r["preseq_duplicate_fraction"] for r in seen], s=14, alpha=0.7)
+        if "slope" in preseq and xp:
+            steps = [min(xp) + (max(xp) - min(xp)) * i / 100 for i in range(101)]
+            axes[2].plot(steps, [100 * (preseq["intercept"] + preseq["slope"] / v) for v in steps],
+                         color="black", lw=1)
+            axes[2].axhline(100 * preseq["intercept"], color="gray", lw=1, ls="--")
+        axes[2].set_xscale("log")
+        axes[2].set_xlabel("cfDNA input (ng)")
+        axes[2].set_ylabel(f"preseq expected duplicates at {preseq['median_pairs'] / 1e6:.0f}M pairs (%)"
+                           if "median_pairs" in preseq else "preseq expected duplicates (%)")
+    axes[0].scatter(x, [100 * r["duplicate_fraction"] for r in pts], s=14, alpha=0.7)
+    floor, loglog = fit["floor_model"], fit["loglog_library_size"]
+    if "slope" in floor:
+        steps = [min(x) + (max(x) - min(x)) * i / 100 for i in range(101)]
+        axes[0].plot(steps, [100 * (floor["intercept"] + floor["slope"] / v) for v in steps], color="black", lw=1)
+        axes[0].axhline(100 * floor["intercept"], color="gray", lw=1, ls="--")
+    axes[0].set_xscale("log")
+    axes[0].set_xlabel("cfDNA input (ng)")
+    axes[0].set_ylabel("Pairs marked as PCR duplicates (%)")
+    axes[1].scatter(x, [r["library_size"] for r in pts], s=14, alpha=0.7)
+    if "slope" in loglog:
+        xs = [min(x), max(x)]
+        axes[1].plot(xs, [10 ** (loglog["intercept"] + loglog["slope"] * math.log10(v)) for v in xs],
+                     color="black", lw=1)
+    axes[1].set_xscale("log")
+    axes[1].set_yscale("log")
+    axes[1].set_xlabel("cfDNA input (ng)")
+    axes[1].set_ylabel("Estimated distinct fragments in library")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+
+
+# ==============================================================================
+# Main
+# ==============================================================================
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    out = Path(args.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    records, missing = build_table(read_key(args.key), args.counts_dir, args.counts_name, args.at_pairs,
+                                   args.preseq_dir, args.preseq_depth)
+    if not records:
+        sys.exit("error: no library in the key has a count table")
+    if missing:
+        print(f"warning: no count table for {len(missing)} libraries: {', '.join(missing[:10])}", file=sys.stderr)
+    fit = {
+        "floor_model": fit_floor(records),
+        "loglog_library_size": fit_loglog(records),
+        "libraries_with_counts": len(records),
+        "libraries_without_counts": len(missing),
+    }
+    if args.preseq_dir:
+        fit["preseq_floor_model"] = fit_floor(records, fraction_key="preseq_duplicate_fraction",
+                                              pairs_key="preseq_pairs")
+        fit["libraries_with_preseq"] = sum(1 for r in records if r["preseq_pairs"])
+    write_table(records, out / "library_complexity.tsv")
+    (out / "values.json").write_text(json.dumps(fit, indent=2) + "\n")
+    if not args.no_figure:
+        draw_figure(records, fit, out / "library_complexity_by_input.png")
+    print(json.dumps(fit, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+#+end_src
+
+**** Tests of the fit script
+
+#+begin_src python :tangle ./tests/unit/test_validation_complexity_input.py
+"""Tests of the library-size estimate and the fit in emseq_validation_complexity_input.py."""
+import importlib.util
+import math
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "emseq_validation_complexity_input.py"
+spec = importlib.util.spec_from_file_location("complexity_input", SCRIPT)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+
+def test_library_size_recovers_the_size_that_made_the_counts():
+    size, pairs = 5e8, 1e8
+    distinct = mod.distinct_at(size, pairs)
+    assert math.isclose(mod.library_size(pairs, distinct), size, rel_tol=1e-6)
+
+
+def test_library_size_is_undefined_without_duplicates():
+    assert mod.library_size(1e8, 1e8) is None
+
+
+def test_fit_recovers_a_known_slope():
+    records = [{"input_ng": ng, "library_size": 2e8 * ng ** 0.9} for ng in (2, 4, 5, 8, 10)]
+    fit = mod.fit_loglog(records)
+    assert fit["n"] == 5
+    assert math.isclose(fit["slope"], 0.9, rel_tol=1e-9)
+    assert math.isclose(fit["intercept"], math.log10(2e8), rel_tol=1e-9)
+
+
+def test_floor_fit_recovers_the_floor_and_the_fragments_per_ng():
+    records = [{"input_ng": ng, "pairs": 1e8, "duplicate_fraction": 0.03 + 0.05 / ng} for ng in (2, 4, 5, 8, 10)]
+    fit = mod.fit_floor(records)
+    assert fit["n"] == 5
+    assert math.isclose(fit["intercept"], 0.03, rel_tol=1e-9)
+    assert math.isclose(fit["slope"], 0.05, rel_tol=1e-9)
+    assert math.isclose(fit["fragments_per_ng"], 1e9, rel_tol=1e-9)
+
+
+def test_floor_fit_leaves_out_libraries_far_from_the_median_depth():
+    records = [{"input_ng": ng, "pairs": 1e8, "duplicate_fraction": 0.03 + 0.05 / ng} for ng in (2, 4, 5, 8, 10)]
+    records.append({"input_ng": 5, "pairs": 2e7, "duplicate_fraction": 0.5})
+    assert mod.fit_floor(records)["n"] == 5
+
+
+def test_preseq_distinct_interpolates_and_stops_at_the_table_end():
+    curve = [(0.0, 0.0), (100.0, 90.0), (200.0, 160.0)]
+    assert math.isclose(mod.preseq_distinct(curve, 150.0), 125.0)
+    assert mod.preseq_distinct(curve, 250.0) is None
+
+
+def test_preseq_columns_and_fit(tmp_path):
+    counts, preseq = tmp_path / "counts", tmp_path / "preseq"
+    preseq.mkdir()
+    key = []
+    for name, ng in (("A", 2), ("B", 5), ("C", 10)):
+        (counts / name).mkdir(parents=True)
+        (counts / name / "sample_stats.tsv").write_text("reads_after_trim\tpcr_duplicate_pairs\n2000000\t50000\n")
+        distinct = 1e6 * (1 - (0.02 + 0.06 / ng))
+        (preseq / f"{name}.lc_extrap.txt").write_text(
+            f"TOTAL_READS\tEXPECTED_DISTINCT\tLOWER_0.95CI\tUPPER_0.95CI\n0\t0\t0\t0\n1000000.0\t{distinct}\t0\t0\n")
+        key.append({"sample_id": name, "input_ng": str(ng)})
+    records, _ = mod.build_table(key, counts, "sample_stats.tsv", [1e6], preseq, 1e6)
+    assert math.isclose(records[0]["preseq_duplicate_fraction"], 0.05)
+    fit = mod.fit_floor(records, fraction_key="preseq_duplicate_fraction", pairs_key="preseq_pairs")
+    assert math.isclose(fit["intercept"], 0.02, abs_tol=1e-9)
+    assert math.isclose(fit["slope"], 0.06, rel_tol=1e-9)
+
+
+def test_table_reads_counts_and_skips_missing_libraries(tmp_path):
+    lib = tmp_path / "A"
+    lib.mkdir()
+    (lib / "sample_stats.tsv").write_text("reads_after_trim\tpcr_duplicate_pairs\n2000000\t50000\n")
+    key = [{"sample_id": "A", "input_ng": "10"}, {"sample_id": "B", "input_ng": "5"}]
+    records, missing = mod.build_table(key, tmp_path, "sample_stats.tsv", [1e6])
+    assert missing == ["B"]
+    assert records[0]["pairs"] == 1e6
+    assert math.isclose(records[0]["duplicate_fraction"], 0.05)
+    assert math.isclose(records[0]["distinct_at_1M"], 950000, rel_tol=1e-6)
+#+end_src
+
 ** Reference
 :PROPERTIES:
 :ID:       9bfe7d90-1d29-4d71-80be-d1b69d09ecf5
@@ -9957,6 +10373,7 @@ touch $c/score2.done
   - Kazam recording
   - Log the presentation into Zotero
 ** Ideas
+- Genome-wide 5mC and 5hmC panel modeled on cfNanome Figure 3A (manuscript JARE-D-26-08583, reviewed Dec 2026): "a good visualization idea that we should steal" (Jeff, [2026-12-13 Sun])
 - Standardized bench protocol
   - Pradeeps protocol mods - [[https://mail.google.com/mail/u/0/#inbox/FMfcgzQVxlRMrkdpbmdDQwTpXqLNjKdM][gmail]]
 - Prerequisites in readme

@@ -2576,7 +2576,7 @@ for (chrom in chroms) {
 :ID:       f6cfad3a-21c6-4c33-94e2-0a6cb53a5fe3
 :header-args:snakemake: :tangle no
 :END:
-- [[id:28f0b200-7052-424f-a9ff-35e3c6234efb][Cross-modal methylation-fragmentomics enrichment (career.org)]]
+- [[id:f669e5af-73ec-4054-be27-29e15a5dabd3][Cross-modal methylation-fragmentomics enrichment (career.org)]]
 - [[id:833f276f-f532-475e-8e0e-f4d528078a6b][cfDNA library preparation (science.org)]]
 - note that multicq inputs cannot promp new runs
 - *Estimate the natural-duplicate rate before dupsifter removes duplicates.* The EM-seq specific ways to measure it (transversion SNPs, CpG-state discordance within marked pairs) are in [[file:~/repos/frag/frag.org::Estimate the natural-duplicate rate before removing duplicates][frag Ideas]], with the general cfDNA argument.

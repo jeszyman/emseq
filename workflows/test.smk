@@ -50,6 +50,17 @@ KEEP_BED = config["keep-bed"]
 EXCL_BED = config["exclude-bed"]
 meth_map = config["meth-map"]
 
+# --- Sample identity check ---
+ENV_EMSEQ_IDENTITY = config['envs']['emseq-identity']
+EMSEQ_IDENTITY_SITES = config['emseq-identity']['sites']
+EMSEQ_IDENTITY_MIN_DEPTH = config['emseq-identity']['min-depth']
+EMSEQ_IDENTITY_K = config['emseq-identity']['k']
+EMSEQ_IDENTITY_P = config['emseq-identity']['p']
+EMSEQ_IDENTITY_N_MIN = config['emseq-identity']['n-min']
+EMSEQ_IDENTITY_SAME_REL = config['emseq-identity']['same-person-relatedness']
+EMSEQ_IDENTITY_DIFF_REL = config['emseq-identity']['different-person-relatedness']
+EMSEQ_SUBJECT_TSV = config.get('emseq-identity', {}).get('subject-tsv', '')
+
 # --- Rule all ---
 rule all:
     input:
@@ -96,6 +107,14 @@ rule all:
         ),
         # QC - MultiQC (does NOT prompt inputs to run)
         f"{D_EMSEQ}/qc/multiqc.html",
+        # Sample identity check
+        expand(
+            [
+                f"{D_EMSEQ}/identity/identity.{{emseq_ref_name}}.library_verdicts.tsv",
+                f"{D_EMSEQ}/qc/identity.{{emseq_ref_name}}.multiqc.html",
+            ],
+            emseq_ref_name=EMSEQ_IDENTITY_SITES,
+        ),
 
 # -----------------------------
 # Test aliases (duplicate lib003 as lib003b for unique methylKit sample IDs)
@@ -138,6 +157,7 @@ rule symlink_input_fastqs:
         """
 
 # -----------------------------
-# Include module
+# Include modules
 # -----------------------------
 include: "emseq.smk"
+include: "emseq_identity.smk"

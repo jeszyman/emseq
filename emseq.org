@@ -166,6 +166,7 @@ OUT_FA="${OUT_DIR}/chr22.test.fa.gz"
 OUT_LAMBDA="${OUT_DIR}/lambda.fa.gz"
 OUT_PUC19="${OUT_DIR}/pUC19.fa.gz"
 OUT_BLK="${OUT_DIR}/hg38-blacklist.v2.bed.gz"
+OUT_SITES="${OUT_DIR}/somalier_sites.chr22.vcf.gz"
 
 # NEW: bed outputs
 KEEP_BED="${OUT_DIR}/chr22.keep.bed"
@@ -181,6 +182,7 @@ LAMBDA_URL="https://www.ncbi.nlm.nih.gov/sviewer/viewer.fcgi?id=9626243&db=nucco
 PUC19_EFETCH="https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=L09137.2&rettype=fasta&retmode=text&tool=emseq_setup&email=anon@example.com"
 
 BLK_URL="https://raw.githubusercontent.com/Boyle-Lab/Blacklist/master/lists/hg38-blacklist.v2.bed.gz"
+SITES_URL="https://github.com/brentp/somalier/files/3412456/sites.hg38.vcf.gz"
 
 NREADS="${NREADS:-60000}"   # reads per mate for FASTQ clipping
 FQ_HEAD_LINES=$((NREADS * 4))
@@ -301,6 +303,10 @@ fetch_puc19 "${PUC19_EFETCH}" "${OUT_PUC19}"
 echo "[ref] hg38 blacklist → ${OUT_BLK}"
 fetch_all_gz "${BLK_URL}" "${OUT_BLK}"
 [[ -s "${OUT_BLK}" ]] || { echo "ERR: failed to write ${OUT_BLK}"; exit 1; }
+
+echo "[sites] Somalier hg38 sites on chr22 → ${OUT_SITES}"
+curl -fsSL "${SITES_URL}" | zcat | awk '/^#/ || $1 == "chr22"' | bgzip > "${OUT_SITES}"
+(( $(zcat "${OUT_SITES}" | grep -c '^chr22') > 0 )) || { echo "ERR: no site in ${OUT_SITES}"; exit 1; }
 
 
 # --- tiny paired FASTQs ---
@@ -1006,6 +1012,8 @@ jobs:
             --use-conda \
             --conda-frontend conda \
             --resources concurrency=50
+      - name: Check the sample identity outputs
+        run: micromamba run -n emseq python tests/check_identity_outputs.py config/test.yaml
 #+end_src
 
 **** Analysis dry run test
@@ -5816,6 +5824,7 @@ envs:
   methylkit: "../config/methylkit-conda-env.yaml"
   haplotype: "../config/haplotype-conda-env.yaml"
   deconv: "../config/deconv-conda-env.yaml"
+  emseq-identity: "../config/emseq-identity-conda-env.yaml"
 repos:
   emseq: "."
   mhaptools: ~/repos/mHapTools
@@ -5843,6 +5852,20 @@ deconv:
 library-ids: ["lib001", "lib002", "lib003", "lib003b", "lib004"]
 keep-bed: "tests/full/inputs/chr22.keep.bed"
 exclude-bed: "tests/full/inputs/chr22.exclude.blacklist.bed.gz"
+
+# -----------------------------
+# Sample identity check (numbers: METHOD.md, Sample identity check)
+# -----------------------------
+emseq-identity:
+  sites:
+    chr22: tests/full/inputs/somalier_sites.chr22.vcf.gz
+  subject-tsv: tests/identity_subjects.tsv
+  min-depth: 7
+  k: 1
+  p: 0.0587
+  n-min: 31
+  same-person-relatedness: 0.8
+  different-person-relatedness: 0.3
 
 # -----------------------------
 # Reference assemblies (primary + spike)
@@ -5936,6 +5959,17 @@ KEEP_BED = config["keep-bed"]
 EXCL_BED = config["exclude-bed"]
 meth_map = config["meth-map"]
 
+# --- Sample identity check ---
+ENV_EMSEQ_IDENTITY = config['envs']['emseq-identity']
+EMSEQ_IDENTITY_SITES = config['emseq-identity']['sites']
+EMSEQ_IDENTITY_MIN_DEPTH = config['emseq-identity']['min-depth']
+EMSEQ_IDENTITY_K = config['emseq-identity']['k']
+EMSEQ_IDENTITY_P = config['emseq-identity']['p']
+EMSEQ_IDENTITY_N_MIN = config['emseq-identity']['n-min']
+EMSEQ_IDENTITY_SAME_REL = config['emseq-identity']['same-person-relatedness']
+EMSEQ_IDENTITY_DIFF_REL = config['emseq-identity']['different-person-relatedness']
+EMSEQ_SUBJECT_TSV = config.get('emseq-identity', {}).get('subject-tsv', '')
+
 # --- Rule all ---
 rule all:
     input:
@@ -5982,6 +6016,14 @@ rule all:
         ),
         # QC - MultiQC (does NOT prompt inputs to run)
         f"{D_EMSEQ}/qc/multiqc.html",
+        # Sample identity check
+        expand(
+            [
+                f"{D_EMSEQ}/identity/identity.{{emseq_ref_name}}.library_verdicts.tsv",
+                f"{D_EMSEQ}/qc/identity.{{emseq_ref_name}}.multiqc.html",
+            ],
+            emseq_ref_name=EMSEQ_IDENTITY_SITES,
+        ),
 
 # -----------------------------
 # Test aliases (duplicate lib003 as lib003b for unique methylKit sample IDs)
@@ -6024,9 +6066,10 @@ rule symlink_input_fastqs:
         """
 
 # -----------------------------
-# Include module
+# Include modules
 # -----------------------------
 include: "emseq.smk"
+include: "emseq_identity.smk"
 #+end_src
 
 *** Test analysis wrapper
@@ -6095,6 +6138,17 @@ HAP_METRICS = " ".join(config["haplotype"]["metrics"])
 DECONV_GENOME = config["deconv"]["genome-name"]
 DECONV_ATLAS = config["deconv"]["atlas"]
 
+# --- Sample identity check ---
+ENV_EMSEQ_IDENTITY = config['envs']['emseq-identity']
+EMSEQ_IDENTITY_SITES = config['emseq-identity']['sites']
+EMSEQ_IDENTITY_MIN_DEPTH = config['emseq-identity']['min-depth']
+EMSEQ_IDENTITY_K = config['emseq-identity']['k']
+EMSEQ_IDENTITY_P = config['emseq-identity']['p']
+EMSEQ_IDENTITY_N_MIN = config['emseq-identity']['n-min']
+EMSEQ_IDENTITY_SAME_REL = config['emseq-identity']['same-person-relatedness']
+EMSEQ_IDENTITY_DIFF_REL = config['emseq-identity']['different-person-relatedness']
+EMSEQ_SUBJECT_TSV = config.get('emseq-identity', {}).get('subject-tsv', '')
+
 # --- Rule all: analysis targets ---
 rule all:
     input:
@@ -6134,6 +6188,14 @@ rule all:
         # Deconvolution — excluded from test: UXM requires more CpG coverage
         # than chr22 test data provides. Validated on production data.
         # f"{D_EMSEQ}/deconv/uxm_results.csv",
+        # Sample identity check
+        expand(
+            [
+                f"{D_EMSEQ}/identity/identity.{{emseq_ref_name}}.library_verdicts.tsv",
+                f"{D_EMSEQ}/qc/identity.{{emseq_ref_name}}.multiqc.html",
+            ],
+            emseq_ref_name=EMSEQ_IDENTITY_SITES,
+        ),
 
 # Test alias: duplicate lib003 as lib003b for unique methylKit sample IDs
 rule alias_lib003b:
@@ -6170,9 +6232,10 @@ rule symlink_input_fastqs:
         ln -sfr "{input.r2}" "{output.r2}"
         """
 
-# Include both modules
+# Include modules
 include: "emseq.smk"
 include: "emseq_analysis.smk"
+include: "emseq_identity.smk"
 #+end_src
 
 *** Example wrapper

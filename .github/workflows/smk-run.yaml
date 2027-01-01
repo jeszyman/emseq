@@ -44,3 +44,5 @@ jobs:
             --use-conda \
             --conda-frontend conda \
             --resources concurrency=50
+      - name: Check the sample identity outputs
+        run: micromamba run -n emseq python tests/check_identity_outputs.py config/test.yaml

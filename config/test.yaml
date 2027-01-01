@@ -14,6 +14,7 @@ envs:
   methylkit: "../config/methylkit-conda-env.yaml"
   haplotype: "../config/haplotype-conda-env.yaml"
   deconv: "../config/deconv-conda-env.yaml"
+  emseq-identity: "../config/emseq-identity-conda-env.yaml"
 repos:
   emseq: "."
   mhaptools: ~/repos/mHapTools
@@ -41,6 +42,20 @@ deconv:
 library-ids: ["lib001", "lib002", "lib003", "lib003b", "lib004"]
 keep-bed: "tests/full/inputs/chr22.keep.bed"
 exclude-bed: "tests/full/inputs/chr22.exclude.blacklist.bed.gz"
+
+# -----------------------------
+# Sample identity check (numbers: METHOD.md, Sample identity check)
+# -----------------------------
+emseq-identity:
+  sites:
+    chr22: tests/full/inputs/somalier_sites.chr22.vcf.gz
+  subject-tsv: tests/identity_subjects.tsv
+  min-depth: 7
+  k: 1
+  p: 0.0587
+  n-min: 31
+  same-person-relatedness: 0.8
+  different-person-relatedness: 0.3
 
 # -----------------------------
 # Reference assemblies (primary + spike)

@@ -1,0 +1,19 @@
+sp:
+  somalier/pairs:
+    fn: "*.pairs.tsv"
+    contents: "concordance"
+# keep library IDs as they are
+fn_clean_sample_names: false
+remove_sections:
+  - somalier-sexcheck
+table_columns_visible:
+  somalier_stats:
+    original_pedigree_sex: false
+    sex: false
+    X_het: false
+    X_hom_ref: false
+    X_hom_alt: false
+    X_n: false
+    X_depth_mean: false
+    Y_n: false
+    Y_depth_mean: false

@@ -69,32 +69,61 @@ ensure_gitignore() {
   fi
 }
 
-# ENA's server refuses connections at times, so each request is tried up to 20 times, with waits of up to 5 seconds
-WGET=(wget -q --retry-connrefused --waitretry=5 --tries=20 --timeout=20)
+# ENA's server at times refuses connections or answers 403 for files it holds, so each request is tried up to 20 times
+WGET=(wget -q --retry-connrefused --retry-on-http-error=403,429,500,502,503,504 --waitretry=5 --tries=20 --timeout=20)
+ENA_FASTQ="${ENA_FASTQ:-https://ftp.sra.ebi.ac.uk/vol1/fastq}"
+ENA_WAIT="${ENA_WAIT:-3}"   # seconds between tries
 
-# ENA dir that contains both _1/_2. Returns 1 when ENA lacks a file and 2 when ENA cannot be reached.
+# Returns 0 when ENA holds the file, 1 when it answers 404, and 2 when 20 tries give no clear answer
+ena_has_file() {
+  local code try
+  for try in {1..20}; do
+    code=$(curl -sIL -o /dev/null -w '%{http_code}' --max-time 10 "$1") || true
+    case $code in
+      200) return 0 ;;
+      404) return 1 ;;
+    esac
+    sleep "$ENA_WAIT"
+  done
+  echo "ERR: last answer from ENA was ${code} for $1" >&2
+  return 2
+}
+
+# ENA dir that contains both _1/_2. Returns 1 when ENA lacks a file and 2 when ENA gives no clear answer.
 ena_dir_for() {
-  local acc="$1" first6="${acc:0:6}" last3="${acc: -3}" d mate rc unreachable=0
+  local acc="$1" d mate rc
+  local first6="${acc:0:6}" last3="${acc: -3}"
   local candidates=(
-    "https://ftp.sra.ebi.ac.uk/vol1/fastq/${first6}/${acc}/"
-    "https://ftp.sra.ebi.ac.uk/vol1/fastq/${first6}/${last3}/${acc}/"
+    "${ENA_FASTQ}/${first6}/${acc}/"
+    "${ENA_FASTQ}/${first6}/${last3}/${acc}/"
   )
   for d in "${candidates[@]}"; do
     rc=0
     for mate in 1 2; do
-      "${WGET[@]}" --spider "${d}${acc}_${mate}.fastq.gz" || { rc=$?; break; }
+      ena_has_file "${d}${acc}_${mate}.fastq.gz" || { rc=$?; break; }
     done
-    if (( rc == 0 )); then echo "$d"; return 0; fi
-    (( rc == 8 )) || unreachable=1   # wget exits 8 when the server answers with an error such as 404
+    case $rc in
+      0) echo "$d"; return 0 ;;
+      2) return 2 ;;
+    esac
   done
-  return $(( 1 + unreachable ))
+  return 1
 }
 
-# wget stream → zcat → head → gzip (silence SIGPIPE noise)
+# Writes the first $2 lines of the gzipped file at $1 to $3, or the whole file when it has fewer lines.
+# A transfer that is cut short is started again, up to 5 times.
 fetch_head() {
-  ( set +o pipefail
-    "${WGET[@]}" -O- "$1" | zcat 2>/dev/null | head -n "$2" | gzip > "$3"
-  ) || true
+  local url="$1" lines="$2" out="$3" try n
+  local -a status
+  for try in {1..5}; do
+    status=(0 0)
+    "${WGET[@]}" -O- "$url" | zcat 2>/dev/null | head -n "$lines" | gzip > "$out" || status=("${PIPESTATUS[@]}")
+    n=$(zcat "$out" | wc -l)
+    if (( n == lines || (status[0] == 0 && status[1] == 0) )); then return 0; fi
+    sleep "$ENA_WAIT"
+  done
+  echo "ERR: got ${n} of ${lines} lines from ${url}" >&2
+  return 1
 }
 
 # download full compressed file (blacklist)
@@ -172,7 +201,7 @@ for acc in "${ACCESSIONS[@]}"; do
   case $rc in
     0) ;;
     1) echo "ERR: ${acc} is not paired on ENA" >&2; exit 1 ;;
-    *) echo "ERR: ENA could not be reached for ${acc}" >&2; exit 1 ;;
+    *) echo "ERR: ENA gave no clear answer for ${acc}" >&2; exit 1 ;;
   esac
   r1="${dir}${acc}_1.fastq.gz"
   r2="${dir}${acc}_2.fastq.gz"
@@ -197,12 +226,12 @@ samtools faidx "${FA_UNGZ}"
 
 # KEEP: spans for all contigs present in the .fai (chr22-only here)
 awk 'BEGIN{OFS="\t"} {print $1,0,$2}' "${FA_UNGZ}.fai" \
-  | sort -k1,1 -k2,2n > "${KEEP_BED}" |
+  | sort -k1,1 -k2,2n > "${KEEP_BED}"
 
 # EXCLUDE: clip blacklist to contigs present in .fai and bgzip
 awk 'NR==FNR{ok[$1]=1; next} ok[$1]' <(cut -f1 "${FA_UNGZ}.fai") <(zcat "${OUT_BLK}") \
-  | sort -k1,1 -k2,2n | bgzip > "${EXCL_BED}" |
-tabix -p bed "${EXCL_BED}" || true
+  | sort -k1,1 -k2,2n | bgzip > "${EXCL_BED}"
+tabix -p bed "${EXCL_BED}"
 echo "[beds] keep=${KEEP_BED}  exclude=${EXCL_BED}"
 
 echo "Done. Outputs in: ${OUT_DIR}"

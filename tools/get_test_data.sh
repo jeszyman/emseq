@@ -69,25 +69,31 @@ ensure_gitignore() {
   fi
 }
 
-# ENA dir that contains both _1/_2
+# ENA's server refuses connections at times, so each request is tried up to 20 times, with waits of up to 5 seconds
+WGET=(wget -q --retry-connrefused --waitretry=5 --tries=20 --timeout=20)
+
+# ENA dir that contains both _1/_2. Returns 1 when ENA lacks a file and 2 when ENA cannot be reached.
 ena_dir_for() {
-  local acc="$1" first6="${acc:0:6}" last3="${acc: -3}"
+  local acc="$1" first6="${acc:0:6}" last3="${acc: -3}" d mate rc unreachable=0
   local candidates=(
     "https://ftp.sra.ebi.ac.uk/vol1/fastq/${first6}/${acc}/"
     "https://ftp.sra.ebi.ac.uk/vol1/fastq/${first6}/${last3}/${acc}/"
   )
   for d in "${candidates[@]}"; do
-    if wget -q --spider "${d}${acc}_1.fastq.gz" && wget -q --spider "${d}${acc}_2.fastq.gz"; then
-      echo "$d"; return 0
-    fi
+    rc=0
+    for mate in 1 2; do
+      "${WGET[@]}" --spider "${d}${acc}_${mate}.fastq.gz" || { rc=$?; break; }
+    done
+    if (( rc == 0 )); then echo "$d"; return 0; fi
+    (( rc == 8 )) || unreachable=1   # wget exits 8 when the server answers with an error such as 404
   done
-  return 1
+  return $(( 1 + unreachable ))
 }
 
 # wget stream → zcat → head → gzip (silence SIGPIPE noise)
 fetch_head() {
   ( set +o pipefail
-    wget -qO- "$1" | zcat 2>/dev/null | head -n "$2" | gzip > "$3"
+    "${WGET[@]}" -O- "$1" | zcat 2>/dev/null | head -n "$2" | gzip > "$3"
   ) || true
 }
 
@@ -124,6 +130,7 @@ check_fastq() {
   local f="$1"
   [[ -s "$f" ]] || { echo "ERR: empty $f" >&2; return 1; }
   local n; n=$(zcat "$f" 2>/dev/null | wc -l)
+  (( n > 0 )) || { echo "ERR: no reads in $f" >&2; return 1; }
   (( n % 4 == 0 )) || echo "WARN: $f has $n lines (not multiple of 4)"
   echo "[ok] $(basename "$f"): $(( n / 4 )) reads"
 }
@@ -158,11 +165,15 @@ echo "[sites] Somalier hg38 sites on chr22 → ${OUT_SITES}"
 curl -fsSL "${SITES_URL}" | zcat | awk '/^#/ || $1 == "chr22"' | bgzip > "${OUT_SITES}"
 (( $(zcat "${OUT_SITES}" | grep -c '^chr22') > 0 )) || { echo "ERR: no site in ${OUT_SITES}"; exit 1; }
 
-
 # --- tiny paired FASTQs ---
 i=1
 for acc in "${ACCESSIONS[@]}"; do
-  dir="$(ena_dir_for "$acc")" || { echo "ERR: ${acc} is not paired on ENA" >&2; exit 1; }
+  rc=0; dir="$(ena_dir_for "$acc")" || rc=$?
+  case $rc in
+    0) ;;
+    1) echo "ERR: ${acc} is not paired on ENA" >&2; exit 1 ;;
+    *) echo "ERR: ENA could not be reached for ${acc}" >&2; exit 1 ;;
+  esac
   r1="${dir}${acc}_1.fastq.gz"
   r2="${dir}${acc}_2.fastq.gz"
 

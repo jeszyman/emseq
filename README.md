@@ -1,12 +1,44 @@
 The EM-seq repository provides two modular Snakemake workflows for enzymatic methylation sequencing data, and an optional module that checks sample identity. All are designed to be included from a project-specific wrapper Snakefile that defines samples, references, and resource limits.  
 
 
+# Table of Contents
+
+-   [Configuration](#configuration)
+    -   [YAML config file](#yaml-config-file)
+    -   [Wrapper Snakefile](#wrapper-snakefile)
+    -   [Resource management](#resource-management)
+    -   [Reference assemblies](#reference-assemblies)
+    -   [Experiments (differential methylation)](#experiments-differential-methylation)
+    -   [Conda environments](#conda-environments)
+    -   [Analysis module setup](#analysis-module-setup)
+-   [`emseq.smk` — Core Processing](#emseqsmk--core-processing)
+    -   [Wrapper variables](#wrapper-variables)
+    -   [Processing steps](#processing-steps)
+    -   [Outputs](#outputs)
+-   [`emseq_analysis.smk` — Downstream Analysis](#emseq_analysissmk--downstream-analysis)
+    -   [Wrapper variables](#wrapper-variables-1)
+    -   [Processing steps](#processing-steps-1)
+    -   [Outputs](#outputs-1)
+-   [`emseq_identity.smk`: Sample Identity Check (optional)](#emseq_identitysmk-sample-identity-check-optional)
+    -   [Wrapper variables](#wrapper-variables-2)
+    -   [Outputs](#outputs-2)
+-   [Testing](#testing)
+    -   [Test wrappers](#test-wrappers)
+    -   [Test data limitations](#test-data-limitations)
+-   [Continuous Integration](#continuous-integration)
+-   [Change Log](#change-log)
+
+
+<a id="configuration"></a>
+
 # Configuration
 
 Configuration is split between a YAML config file and a wrapper Snakefile. The YAML holds all declarative settings: sample lists, reference genome definitions, tool parameters, environment paths, and resource limits. The wrapper Snakefile reads the YAML and assigns every variable that the modules consume — environments, directories, sample lists, tool parameters, and project-level decisions like which references to align against and which spike-ins were included. The wrapper also defines the `rule all` output targets and any project-specific custom rules (e.g. input symlinks, sample aliases).  
 
 This separation serves two purposes. First, the YAML is portable across machines and projects while the wrapper encodes the specific run configuration. Second, when a project composes multiple pipeline modules (e.g. EM-seq + cfDNA CNA + fragmentation analysis), the wrapper is the single place where all variable names from all modules are visible. This makes namespace collisions immediately obvious rather than hidden inside separate module files.  
 
+
+<a id="yaml-config-file"></a>
 
 ## YAML config file
 
@@ -134,6 +166,8 @@ Analysis-specific keys (required only for `emseq_analysis.smk`; see Analysis mod
 </table>
 
 
+<a id="wrapper-snakefile"></a>
+
 ## Wrapper Snakefile
 
 The wrapper reads the YAML config and assigns every variable that the included modules expect. This is deliberate: by centralizing all variable assignments in one file, you can see at a glance every name in scope across all modules and catch collisions before they become runtime bugs. The wrapper also makes project-level decisions that do not belong in the YAML — which reference genomes to align against and which spike-in controls were included — and defines the `rule all` output targets.  
@@ -201,6 +235,8 @@ A minimal wrapper follows this structure:
 The test wrappers (`workflows/test.smk`, `workflows/test-analysis.smk`) and `config/example-config.yaml` serve as templates for creating project-specific wrappers.  
 
 
+<a id="resource-management"></a>
+
 ## Resource management
 
 Resource management uses two mechanisms: **threads** and **concurrency**.  
@@ -223,6 +259,8 @@ The budget defaults to `available-concurrency` in the config, so a normal run on
     snakemake -s workflows/test.smk --cores 96 --resources concurrency=300
 
 
+<a id="reference-assemblies"></a>
+
 ## Reference assemblies
 
 Reference genomes are specified as a nested map in `emseq_ref_assemblies`. Each entry includes a download URL, short name, and the expected input filename. The core module handles indexing automatically. This map should include both the primary alignment reference and the spike-in control references used for conversion rate estimation.  
@@ -244,6 +282,8 @@ Reference genomes are specified as a nested map in `emseq_ref_assemblies`. Each 
         input: pUC19.fa.gz
 
 
+<a id="experiments-differential-methylation"></a>
+
 ## Experiments (differential methylation)
 
 The `meth-map` config key defines one or more differential methylation experiments. Each experiment specifies the samples, reference, aligner, treatment vector, and methylKit parameters.  
@@ -259,6 +299,8 @@ The `meth-map` config key defines one or more differential methylation experimen
         chunksize: "1e9"
         win_size: 10000
 
+
+<a id="conda-environments"></a>
 
 ## Conda environments
 
@@ -300,6 +342,8 @@ Five conda environment YAMLs are provided in `config/`. Wrappers reference them 
 </tbody>
 </table>
 
+
+<a id="analysis-module-setup"></a>
 
 ## Analysis module setup
 
@@ -363,10 +407,14 @@ The analysis pipeline (`emseq_analysis.smk`) requires external tool repositories
         ~/repos/UXM_deconv/supplemental/Atlas.U25.l4.hg38.tsv
 
 
+<a id="emseqsmk--core-processing"></a>
+
 # `emseq.smk` — Core Processing
 
 Paired-end FASTQ files in, per-sample CpG methylation calls and QC metrics out.  
 
+
+<a id="wrapper-variables"></a>
 
 ## Wrapper variables
 
@@ -454,6 +502,8 @@ The wrapper assigns all variables before `include: "emseq.smk"` (see the Wrapper
 </table>
 
 
+<a id="processing-steps"></a>
+
 ## Processing steps
 
 -   **Trimming and QC**: Adapter removal and quality trimming (fastp), read quality assessment before and after trimming (FastQC)
@@ -469,6 +519,8 @@ The wrapper assigns all variables before `include: "emseq.smk"` (see the Wrapper
 
 ![img](resources/test_smk.png)  
 
+
+<a id="outputs"></a>
 
 ## Outputs
 
@@ -549,10 +601,14 @@ The wrapper assigns all variables before `include: "emseq.smk"` (see the Wrapper
 </table>
 
 
+<a id="emseq_analysissmk--downstream-analysis"></a>
+
 # `emseq_analysis.smk` — Downstream Analysis
 
 Filtered BAMs and methylation calls in, differential methylation results, haplotype metrics, and tissue deconvolution out.  
 
+
+<a id="wrapper-variables-1"></a>
 
 ## Wrapper variables
 
@@ -607,6 +663,8 @@ All core variables (above), plus these analysis-specific variables assigned in t
 External tool repositories must be cloned before running (see `tools/setup_repos.sh`).  
 
 
+<a id="processing-steps-1"></a>
+
 ## Processing steps
 
 -   **Differential methylation**: Per-sample methylKit unite across an experiment, differential methylation calling at both per-base and tiled (windowed) resolution, extraction of positional methylation values for significant sites (methylKit)
@@ -616,6 +674,8 @@ External tool repositories must be cloned before running (see `tools/setup_repos
 
 ![img](resources/test_analysis_smk.png)  
 
+
+<a id="outputs-1"></a>
 
 ## Outputs
 
@@ -681,10 +741,14 @@ External tool repositories must be cloned before running (see `tools/setup_repos
 </table>
 
 
+<a id="emseq_identitysmk-sample-identity-check-optional"></a>
+
 # `emseq_identity.smk`: Sample Identity Check (optional)
 
 Filtered BAMs and a sample key in, pairs and libraries that disagree with the key out. The method, its numbers, and its limits are in [METHOD.md](METHOD.md), Sample identity check.  
 
+
+<a id="wrapper-variables-2"></a>
 
 ## Wrapper variables
 
@@ -742,6 +806,8 @@ The wrapper assigns these, in addition to the core variables, before `include: "
 </table>
 
 
+<a id="outputs-2"></a>
+
 ## Outputs
 
 <table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
@@ -786,10 +852,14 @@ The wrapper assigns these, in addition to the core variables, before `include: "
 </table>
 
 
+<a id="testing"></a>
+
 # Testing
 
 The repository includes in-repo test data and wrapper Snakefiles for both modules. Test data consists of real EM-seq reads subsetted to chr22 with matching spike-in references (pUC19, Lambda), blacklist regions, and analysis references (CpG sites, MHB blocks).  
 
+
+<a id="test-wrappers"></a>
 
 ## Test wrappers
 
@@ -807,6 +877,8 @@ To run locally:
     snakemake -s workflows/test-analysis.smk --configfile config/test.yaml --cores 4 --use-conda --resources concurrency=100
 
 
+<a id="test-data-limitations"></a>
+
 ## Test data limitations
 
 The in-repo test data is subsetted to chr22 to keep the repository small. This is sufficient for validating the full core pipeline and the DMR/annotation portion of the analysis pipeline. Two analysis features are excluded from CI testing and included as commented-out targets in the test wrapper:  
@@ -816,6 +888,8 @@ The in-repo test data is subsetted to chr22 to keep the repository small. This i
 
 Both have been validated on production-scale data.  
 
+
+<a id="continuous-integration"></a>
 
 # Continuous Integration
 
@@ -833,6 +907,8 @@ Both have been validated on production-scale data.
 [![analysis-run](https://img.shields.io/github/actions/workflow/status/jeszyman/emseq/smk-analysis-run.yaml?branch=master&label=analysis-run)](https://github.com/jeszyman/emseq/actions/workflows/smk-analysis-run.yaml)
 
 
+<a id="change-log"></a>
+
 # Change Log
 
 -   Development since last tag  
@@ -843,6 +919,10 @@ Both have been validated on production-scale data.
     -   <span class="timestamp-wrapper"><span class="timestamp">[2026-11-24 Tue] </span></span> `emseq_dedup` gives its name sort and its coordinate sort separate samtools temporary-file prefixes; with one shared prefix the two sorts in the pipe collided at production depth ("File exists"). `EMSEQ_PAIR_FILTER` compares the strand bits of the two mates as true or false; from <span class="timestamp-wrapper"><span class="timestamp">[2026-09-25 Fri] </span></span> to this date it kept one mate and dropped the other when both mates mapped to the reverse strand (flags 113 and 177).
     -   <span class="timestamp-wrapper"><span class="timestamp">[2026-11-25 Wed] </span></span> The controls are aligned to one reference that holds the sample genome and every control (`emseq_align_bwameth_spike`), and `emseq_split_spike` writes the alignments of each control. Aligned to pUC19 alone, sample reads were counted as pUC19 and lowered its methylation (82.8% against 96.9% in 10.1 million trimmed read pairs of one sheared-DNA library). **Breaking:** wrappers must define `spike_host_ref`, the sample reference that the controls are aligned together with, and the combined reference is indexed once (about 2.3 hours for hg38 with `bwa-mem2 index`). Sample results are unchanged. The control tables of a project made before this change have the same names and count sample reads, so delete the files in `emseq/spike/` before the next run.
     -   <span class="timestamp-wrapper"><span class="timestamp">[2026-12-31 Thu] </span></span> Added the optional module `workflows/emseq_identity.smk`, which compares the SNP genotypes of every pair of libraries and checks them against the sample key. It has its own conda environment, and a wrapper that does not include it plans the same jobs as before.
+    -   <span class="timestamp-wrapper"><span class="timestamp">[2026-12-31 Thu] </span></span> `emseq_align_biscuit` passes the alignments through `samtools fixmate`. BISCUIT writes the same sign of fragment length on both mates, so `EMSEQ_PAIR_FILTER` dropped one mate of each pair it kept and `emseq_dedup` stopped on the lone mate. BISCUIT alignments could not be deduplicated from <span class="timestamp-wrapper"><span class="timestamp">[2026-09-25 Fri] </span></span> to this date.
+    -   <span class="timestamp-wrapper"><span class="timestamp">[2026-12-31 Thu] </span></span> `emseq_annotate_methylkit.R` downloads the CpG island table from hgdownload.soe.ucsc.edu. The certificate of hgdownload.cse.ucsc.edu no longer matches that name, so the download failed and `emseq_analysis_annotate_cpg` stopped.
+    -   <span class="timestamp-wrapper"><span class="timestamp">[2026-12-31 Thu] </span></span> The emseq conda environment pins Python 3.13 and R 4.1. Without the pins conda did not finish solving the environment on a machine with a GPU.
+    -   <span class="timestamp-wrapper"><span class="timestamp">[2027-01-01 Fri] </span></span> `tools/get_test_data.sh` retries a file that ENA refuses, downloads a file again when the transfer stops early, and indexes the chr22 blacklist once the compressed file is complete. ENA at times answers 403 for a run it holds, so the script reports a run as missing only when ENA answers 404.
 -   wf/emseq/v5.1.0  
     -   <span class="timestamp-wrapper"><span class="timestamp">[2026-04-07 Tue] </span></span> Parameterized `align_method` in modules:  
         -   New required wrapper variable `emseq_align_methods` — list of alignment methods to run. Replaces hardcoded `["biscuit","bwa_meth"]` in `emseq_multiqc` and `emseq_analysis_uxm_deconv` rules.

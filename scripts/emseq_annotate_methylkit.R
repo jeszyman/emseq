@@ -35,7 +35,7 @@ local_cpg <- file.path(dirname(args$db), "hg38_cpgIslandExt.txt.gz")
 
 if (!file.exists(local_cpg) || file.info(local_cpg)$size < 1000) {
     message("Downloading UCSC CpG Islands...")
-    system(sprintf("wget -q -U 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' -O %s https://hgdownload.cse.ucsc.edu/goldenpath/hg38/database/cpgIslandExt.txt.gz", local_cpg))
+    system(sprintf("wget -q -U 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' -O %s https://hgdownload.soe.ucsc.edu/goldenpath/hg38/database/cpgIslandExt.txt.gz", local_cpg))
 }
 
 cpg_df <- suppressMessages(readr::read_tsv(local_cpg, col_names = c("chr", "start", "end"), col_types = "-cii-------"))

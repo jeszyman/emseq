@@ -265,11 +265,14 @@ rule emseq_align_biscuit:
         mkdir -p "{params.tmp_dir}/tmp"
         biscuit align -@ {threads} "{input.fasta}" "{input.r1}" "{input.r2}" \
         | samtools view -u -t "{input.fai}" \
+        | samtools fixmate -u -p - - \
         | samtools sort -@ {threads} -m 2G \
             -T "{params.tmp_dir}/tmp/{wildcards.library_id}_sorttmp" \
             -o "{output.bam}"
         # -u: uncompressed BAM avoids compress→decompress overhead in pipe
         # -t ref.fai: ensures SQ headers are present for downstream tools
+        # fixmate: BISCUIT writes the same TLEN sign on both mates, which EMSEQ_PAIR_FILTER reads as
+        # one good mate and one bad; fixmate rewrites TLEN as + on the forward mate and - on the reverse
         """
 # ── Pre-processing ───────────────────────────────────────────────────────────
 rule emseq_fastp:

@@ -26,6 +26,7 @@ jobs:
         with:
           environment-file: config/emseq-conda-env.yaml
           environment-name: emseq
+          create-args: conda>=24.7.1   # Snakemake builds the rule environments with conda
           cache-environment: true
       - name: Pre-create Snakemake conda envs
         run: |

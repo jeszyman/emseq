@@ -799,6 +799,9 @@ python3 ~/repos/html/scripts/emacs_export_header_to_markdown.py --org_file ~/rep
   - [2026-11-24 Tue] =emseq_dedup= gives its name sort and its coordinate sort separate samtools temporary-file prefixes; with one shared prefix the two sorts in the pipe collided at production depth ("File exists"). =EMSEQ_PAIR_FILTER= compares the strand bits of the two mates as true or false; from [2026-09-25 Fri] to this date it kept one mate and dropped the other when both mates mapped to the reverse strand (flags 113 and 177).
   - [2026-11-25 Wed] The controls are aligned to one reference that holds the sample genome and every control (=emseq_align_bwameth_spike=), and =emseq_split_spike= writes the alignments of each control. Aligned to pUC19 alone, sample reads were counted as pUC19 and lowered its methylation (82.8% against 96.9% in 10.1 million trimmed read pairs of one sheared-DNA library). *Breaking:* wrappers must define =spike_host_ref=, the sample reference that the controls are aligned together with, and the combined reference is indexed once (about 2.3 hours for hg38 with =bwa-mem2 index=). Sample results are unchanged. The control tables of a project made before this change have the same names and count sample reads, so delete the files in =emseq/spike/= before the next run.
   - [2026-12-31 Thu] Added the optional module =workflows/emseq_identity.smk=, which compares the SNP genotypes of every pair of libraries and checks them against the sample key. It has its own conda environment, and a wrapper that does not include it plans the same jobs as before.
+  - [2026-12-31 Thu] =emseq_align_biscuit= passes the alignments through =samtools fixmate=. BISCUIT writes the same sign of fragment length on both mates, so =EMSEQ_PAIR_FILTER= dropped one mate of each pair it kept and =emseq_dedup= stopped on the lone mate. BISCUIT alignments could not be deduplicated from [2026-09-25 Fri] to this date.
+  - [2026-12-31 Thu] =emseq_annotate_methylkit.R= downloads the CpG island table from hgdownload.soe.ucsc.edu. The certificate of hgdownload.cse.ucsc.edu no longer matches that name, so the download failed and =emseq_analysis_annotate_cpg= stopped.
+  - [2026-12-31 Thu] The emseq conda environment pins Python 3.13 and R 4.1. Without the pins conda did not finish solving the environment on a machine with a GPU.
 - wf/emseq/v5.1.0
   - [2026-04-07 Mon] Parameterized =align_method= in modules:
     - New required wrapper variable =emseq_align_methods= — list of alignment methods to run. Replaces hardcoded =["biscuit","bwa_meth"]= in =emseq_multiqc= and =emseq_analysis_uxm_deconv= rules.
@@ -1039,6 +1042,7 @@ jobs:
         with:
           environment-file: config/emseq-conda-env.yaml
           environment-name: emseq
+          create-args: conda>=24.7.1   # Snakemake builds the rule environments with conda
           cache-environment: true
       - name: Verify required files
         run: |
@@ -1148,6 +1152,7 @@ jobs:
         with:
           environment-file: config/emseq-conda-env.yaml
           environment-name: emseq
+          create-args: conda>=24.7.1   # Snakemake builds the rule environments with conda
           cache-environment: true
       - name: Pre-create Snakemake conda envs
         run: |
@@ -1212,6 +1217,9 @@ channels:
   - bioconda
 
 dependencies:
+  # Without the python and r-base versions, conda does not finish solving on a machine with a GPU
+  - python=3.13
+  - r-base=4.1
   - fastp
   - fastqc
   - bedtools
@@ -1729,11 +1737,14 @@ rule emseq_align_biscuit:
         mkdir -p "{params.tmp_dir}/tmp"
         biscuit align -@ {threads} "{input.fasta}" "{input.r1}" "{input.r2}" \
         | samtools view -u -t "{input.fai}" \
+        | samtools fixmate -u -p - - \
         | samtools sort -@ {threads} -m 2G \
             -T "{params.tmp_dir}/tmp/{wildcards.library_id}_sorttmp" \
             -o "{output.bam}"
         # -u: uncompressed BAM avoids compress→decompress overhead in pipe
         # -t ref.fai: ensures SQ headers are present for downstream tools
+        # fixmate: BISCUIT writes the same TLEN sign on both mates, which EMSEQ_PAIR_FILTER reads as
+        # one good mate and one bad; fixmate rewrites TLEN as + on the forward mate and - on the reverse
         """
 #+end_src
 
@@ -4514,7 +4525,7 @@ local_cpg <- file.path(dirname(args$db), "hg38_cpgIslandExt.txt.gz")
 
 if (!file.exists(local_cpg) || file.info(local_cpg)$size < 1000) {
     message("Downloading UCSC CpG Islands...")
-    system(sprintf("wget -q -U 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' -O %s https://hgdownload.cse.ucsc.edu/goldenpath/hg38/database/cpgIslandExt.txt.gz", local_cpg))
+    system(sprintf("wget -q -U 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' -O %s https://hgdownload.soe.ucsc.edu/goldenpath/hg38/database/cpgIslandExt.txt.gz", local_cpg))
 }
 
 cpg_df <- suppressMessages(readr::read_tsv(local_cpg, col_names = c("chr", "start", "end"), col_types = "-cii-------"))

@@ -75,6 +75,39 @@ def test_pair_filter_keeps_long_fragments_and_drops_bad_pairs(tmp_path):
     assert set(kept) == KEEP
 
 
+@pytest.mark.skipif(shutil.which("samtools") is None, reason="samtools not on PATH")
+def test_pair_filter_keeps_biscuit_pairs_after_fixmate(tmp_path):
+    """BISCUIT writes one TLEN sign on both mates: + for inward-facing pairs, - for outward ones."""
+    def one_sign(record):
+        mates = [line.split("\t") for line in record.splitlines()]
+        forward = next(m for m in mates if not int(m[1]) & 0x10)
+        for m in mates:
+            m[8] = forward[8]
+        return "".join("\t".join(m) + "\n" for m in mates)
+
+    names = ("mono_proper", "di_unflagged", "outward")
+    sam = tmp_path / "biscuit.sam"
+    sam.write_text(HEADER + "".join(one_sign(RECORDS[n]) for n in names))
+
+    def kept(path):
+        out = subprocess.run(
+            ["samtools", "view", "-f", "1", "-F", "12", "-e", pair_filter_expr(), str(path)],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        return sorted(line.split("\t")[0] for line in out.splitlines())
+
+    # as BISCUIT writes them, no inward pair keeps both mates, and dupsifter stops on a lone mate
+    assert all(kept(sam).count(n) < 2 for n in names)
+    fixed = tmp_path / "fixed.bam"
+    subprocess.run(["samtools", "fixmate", "-u", "-p", str(sam), str(fixed)], check=True)
+    assert kept(fixed) == ["di_unflagged"] * 2 + ["mono_proper"] * 2
+
+
+def test_biscuit_alignment_runs_fixmate_before_the_sort():
+    body = rule_shell("emseq_align_biscuit")
+    assert re.search(r"biscuit align.*samtools fixmate.*samtools sort", body, re.S)
+
+
 def rule_shell(rule):
     text = SMK.read_text()
     start = text.index(f"rule {rule}:")

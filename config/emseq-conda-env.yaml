@@ -4,6 +4,9 @@ channels:
   - bioconda
 
 dependencies:
+  # Without the python and r-base versions, conda does not finish solving on a machine with a GPU
+  - python=3.13
+  - r-base=4.1
   - fastp
   - fastqc
   - bedtools

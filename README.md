@@ -1,4 +1,4 @@
-The EM-seq repository provides two modular Snakemake workflows for enzymatic methylation sequencing data. Both are designed to be included from a project-specific wrapper Snakefile that defines samples, references, and resource limits.  
+The EM-seq repository provides two modular Snakemake workflows for enzymatic methylation sequencing data, and an optional module that checks sample identity. All are designed to be included from a project-specific wrapper Snakefile that defines samples, references, and resource limits.  
 
 
 # Configuration
@@ -262,7 +262,7 @@ The `meth-map` config key defines one or more differential methylation experimen
 
 ## Conda environments
 
-Four conda environment YAMLs are provided in `config/`. Wrappers reference them by relative path. When running with `--use-conda`, Snakemake creates isolated prefix-based environments from these files.  
+Five conda environment YAMLs are provided in `config/`. Wrappers reference them by relative path. When running with `--use-conda`, Snakemake creates isolated prefix-based environments from these files.  
 
 <table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
 
@@ -291,6 +291,11 @@ Four conda environment YAMLs are provided in `config/`. Wrappers reference them 
 <tr>
 <td class="org-left"><code>deconv-conda-env.yaml</code></td>
 <td class="org-left">wgbs_tools and UXM dependencies</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>emseq-identity-conda-env.yaml</code></td>
+<td class="org-left">Somalier, samtools, pandas, MultiQC</td>
 </tr>
 </tbody>
 </table>
@@ -530,6 +535,16 @@ The wrapper assigns all variables before `include: "emseq.smk"` (see the Wrapper
 <td class="org-left"><code>emseq/qc/multiqc.html</code></td>
 <td class="org-left">Aggregated QC report across all samples</td>
 </tr>
+
+<tr>
+<td class="org-left"><code>emseq/identity/identity.{ref}.library_verdicts.tsv</code></td>
+<td class="org-left">Verdict of each library against the sample key, with the reason</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>emseq/identity/identity.{ref}.flagged_pairs.tsv</code></td>
+<td class="org-left">Pairs of libraries that disagree with the sample key</td>
+</tr>
 </tbody>
 </table>
 
@@ -666,6 +681,111 @@ External tool repositories must be cloned before running (see `tools/setup_repos
 </table>
 
 
+# `emseq_identity.smk`: Sample Identity Check (optional)
+
+Filtered BAMs and a sample key in, pairs and libraries that disagree with the key out. The method, its numbers, and its limits are in [METHOD.md](METHOD.md), Sample identity check.  
+
+
+## Wrapper variables
+
+The wrapper assigns these, in addition to the core variables, before `include: "emseq_identity.smk"`, and adds the outputs it wants to `rule all`. `workflows/test.smk` is a working example, and `config/test.yaml` holds the measured values.  
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<tbody>
+<tr>
+<td class="org-left"><code>ENV_EMSEQ_IDENTITY</code></td>
+<td class="org-left">Conda environment YAML path</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>EMSEQ_IDENTITY_SITES</code></td>
+<td class="org-left">Dict mapping each human reference to a Somalier site file (path or URL) with its chromosome names</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>EMSEQ_IDENTITY_MIN_DEPTH</code></td>
+<td class="org-left">Least read depth of a genotyped site (measured at 7)</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>EMSEQ_IDENTITY_K</code>, <code>EMSEQ_IDENTITY_P</code>, <code>EMSEQ_IDENTITY_N_MIN</code></td>
+<td class="org-left">k, p, and the fixed floor of N (1, 0.0587, 31)</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>EMSEQ_IDENTITY_SAME_REL</code>, <code>EMSEQ_IDENTITY_DIFF_REL</code></td>
+<td class="org-left">Relatedness limits of the two calls (0.8, 0.3)</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>EMSEQ_SUBJECT_TSV</code></td>
+<td class="org-left">Sample key with the columns <code>library_id</code>, <code>subject</code>, and an optional <code>sex</code>; an empty string for none</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>EMSEQ_IDENTITY_EARLIER</code></td>
+<td class="org-left">Optional. Dict mapping the libraries of earlier runs to their <code>.somalier</code> files</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>EMSEQ_IDENTITY_BAM</code>, <code>EMSEQ_IDENTITY_DEDUP_BAM</code></td>
+<td class="org-left">Optional. Functions from a library ID to a BAM, local or <code>gs://</code>, in place of the pipeline's own</td>
+</tr>
+</tbody>
+</table>
+
+
+## Outputs
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<tbody>
+<tr>
+<td class="org-left"><code>emseq/identity/identity.{ref}.library_verdicts.tsv</code></td>
+<td class="org-left">One verdict per library (contradicted, confirmed, unconfirmed, not in key) with its reason</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>emseq/identity/identity.{ref}.flagged_pairs.tsv</code></td>
+<td class="org-left">Pairs whose call disagrees with the sample key</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>emseq/identity/identity.{ref}.pair_calls.tsv</code></td>
+<td class="org-left">Relatedness, opposite-homozygous sites, shared sites, and call of every pair</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>emseq/identity/identity.{ref}.libraries.tsv</code></td>
+<td class="org-left">Genotyped sites, their depth, and X and Y depth ratios beside the key's sex</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>emseq/identity/{lib}.{ref}.somalier</code></td>
+<td class="org-left">Allele counts of one library, which a later run can read as an earlier extract</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>emseq/qc/identity.{ref}.multiqc.html</code></td>
+<td class="org-left">MultiQC report of Somalier's relatedness tables</td>
+</tr>
+</tbody>
+</table>
+
+
 # Testing
 
 The repository includes in-repo test data and wrapper Snakefiles for both modules. Test data consists of real EM-seq reads subsetted to chr22 with matching spike-in references (pUC19, Lambda), blacklist regions, and analysis references (CpG sites, MHB blocks).  
@@ -675,6 +795,7 @@ The repository includes in-repo test data and wrapper Snakefiles for both module
 
 -   `workflows/test.smk` — tests the core module (`emseq.smk`) end-to-end: FASTQ → trimming → alignment (BWA-meth + Biscuit) → dedup → filter → methylation calling → QC
 -   `workflows/test-analysis.smk` — tests the analysis module (`emseq_analysis.smk`): DMR calling → annotation
+-   Both wrappers include the sample identity module. After a run of `workflows/test.smk`, `python tests/check_identity_outputs.py config/test.yaml` checks its outputs
 -   `config/test.yaml` — shared test configuration defining samples, references, experiments, and conda environments
 
 To run locally:  
@@ -721,6 +842,7 @@ Both have been validated on production-scale data.
     -   <span class="timestamp-wrapper"><span class="timestamp">[2026-11-22 Sun] </span></span> Methylation calling for the sample and for the spike-in controls excludes the first five bases of read 2 by default (`--nOT 0,0,0,5 --nOB 0,0,5,0`). Tables made before this change count those bases.
     -   <span class="timestamp-wrapper"><span class="timestamp">[2026-11-24 Tue] </span></span> `emseq_dedup` gives its name sort and its coordinate sort separate samtools temporary-file prefixes; with one shared prefix the two sorts in the pipe collided at production depth ("File exists"). `EMSEQ_PAIR_FILTER` compares the strand bits of the two mates as true or false; from <span class="timestamp-wrapper"><span class="timestamp">[2026-09-25 Fri] </span></span> to this date it kept one mate and dropped the other when both mates mapped to the reverse strand (flags 113 and 177).
     -   <span class="timestamp-wrapper"><span class="timestamp">[2026-11-25 Wed] </span></span> The controls are aligned to one reference that holds the sample genome and every control (`emseq_align_bwameth_spike`), and `emseq_split_spike` writes the alignments of each control. Aligned to pUC19 alone, sample reads were counted as pUC19 and lowered its methylation (82.8% against 96.9% in 10.1 million trimmed read pairs of one sheared-DNA library). **Breaking:** wrappers must define `spike_host_ref`, the sample reference that the controls are aligned together with, and the combined reference is indexed once (about 2.3 hours for hg38 with `bwa-mem2 index`). Sample results are unchanged. The control tables of a project made before this change have the same names and count sample reads, so delete the files in `emseq/spike/` before the next run.
+    -   <span class="timestamp-wrapper"><span class="timestamp">[2026-12-31 Thu] </span></span> Added the optional module `workflows/emseq_identity.smk`, which compares the SNP genotypes of every pair of libraries and checks them against the sample key. It has its own conda environment, and a wrapper that does not include it plans the same jobs as before.
 -   wf/emseq/v5.1.0  
     -   <span class="timestamp-wrapper"><span class="timestamp">[2026-04-07 Tue] </span></span> Parameterized `align_method` in modules:  
         -   New required wrapper variable `emseq_align_methods` — list of alignment methods to run. Replaces hardcoded `["biscuit","bwa_meth"]` in `emseq_multiqc` and `emseq_analysis_uxm_deconv` rules.

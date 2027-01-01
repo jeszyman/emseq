@@ -16,6 +16,7 @@ OUT_FA="${OUT_DIR}/chr22.test.fa.gz"
 OUT_LAMBDA="${OUT_DIR}/lambda.fa.gz"
 OUT_PUC19="${OUT_DIR}/pUC19.fa.gz"
 OUT_BLK="${OUT_DIR}/hg38-blacklist.v2.bed.gz"
+OUT_SITES="${OUT_DIR}/somalier_sites.chr22.vcf.gz"
 
 # NEW: bed outputs
 KEEP_BED="${OUT_DIR}/chr22.keep.bed"
@@ -31,6 +32,7 @@ LAMBDA_URL="https://www.ncbi.nlm.nih.gov/sviewer/viewer.fcgi?id=9626243&db=nucco
 PUC19_EFETCH="https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=L09137.2&rettype=fasta&retmode=text&tool=emseq_setup&email=anon@example.com"
 
 BLK_URL="https://raw.githubusercontent.com/Boyle-Lab/Blacklist/master/lists/hg38-blacklist.v2.bed.gz"
+SITES_URL="https://github.com/brentp/somalier/files/3412456/sites.hg38.vcf.gz"
 
 NREADS="${NREADS:-60000}"   # reads per mate for FASTQ clipping
 FQ_HEAD_LINES=$((NREADS * 4))
@@ -151,6 +153,11 @@ fetch_puc19 "${PUC19_EFETCH}" "${OUT_PUC19}"
 echo "[ref] hg38 blacklist → ${OUT_BLK}"
 fetch_all_gz "${BLK_URL}" "${OUT_BLK}"
 [[ -s "${OUT_BLK}" ]] || { echo "ERR: failed to write ${OUT_BLK}"; exit 1; }
+
+echo "[sites] Somalier hg38 sites on chr22 → ${OUT_SITES}"
+curl -fsSL "${SITES_URL}" | zcat | awk '/^#/ || $1 == "chr22"' | bgzip > "${OUT_SITES}"
+(( $(zcat "${OUT_SITES}" | grep -c '^chr22') > 0 )) || { echo "ERR: no site in ${OUT_SITES}"; exit 1; }
+
 
 # --- tiny paired FASTQs ---
 i=1

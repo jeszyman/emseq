@@ -62,6 +62,17 @@ HAP_METRICS = " ".join(config["haplotype"]["metrics"])
 DECONV_GENOME = config["deconv"]["genome-name"]
 DECONV_ATLAS = config["deconv"]["atlas"]
 
+# --- Sample identity check ---
+ENV_EMSEQ_IDENTITY = config['envs']['emseq-identity']
+EMSEQ_IDENTITY_SITES = config['emseq-identity']['sites']
+EMSEQ_IDENTITY_MIN_DEPTH = config['emseq-identity']['min-depth']
+EMSEQ_IDENTITY_K = config['emseq-identity']['k']
+EMSEQ_IDENTITY_P = config['emseq-identity']['p']
+EMSEQ_IDENTITY_N_MIN = config['emseq-identity']['n-min']
+EMSEQ_IDENTITY_SAME_REL = config['emseq-identity']['same-person-relatedness']
+EMSEQ_IDENTITY_DIFF_REL = config['emseq-identity']['different-person-relatedness']
+EMSEQ_SUBJECT_TSV = config.get('emseq-identity', {}).get('subject-tsv', '')
+
 # --- Rule all: analysis targets ---
 rule all:
     input:
@@ -101,6 +112,14 @@ rule all:
         # Deconvolution — excluded from test: UXM requires more CpG coverage
         # than chr22 test data provides. Validated on production data.
         # f"{D_EMSEQ}/deconv/uxm_results.csv",
+        # Sample identity check
+        expand(
+            [
+                f"{D_EMSEQ}/identity/identity.{{emseq_ref_name}}.library_verdicts.tsv",
+                f"{D_EMSEQ}/qc/identity.{{emseq_ref_name}}.multiqc.html",
+            ],
+            emseq_ref_name=EMSEQ_IDENTITY_SITES,
+        ),
 
 # Test alias: duplicate lib003 as lib003b for unique methylKit sample IDs
 rule alias_lib003b:
@@ -137,6 +156,7 @@ rule symlink_input_fastqs:
         ln -sfr "{input.r2}" "{output.r2}"
         """
 
-# Include both modules
+# Include modules
 include: "emseq.smk"
 include: "emseq_analysis.smk"
+include: "emseq_identity.smk"

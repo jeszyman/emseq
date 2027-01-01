@@ -327,3 +327,67 @@ def test_validate_dedupes_parent_violations():
     viol = ecc.validate_config(c, {})  # everything missing
     seen = [(v.level, tuple(v.path)) for v in viol]
     assert len(seen) == len(set(seen)), "violations should be deduped by (level, path)"
+
+
+# ---------------------------------------------------------------------------
+# Identity module: checked only for wrappers that include it
+# ---------------------------------------------------------------------------
+
+IDENTITY_PREAMBLE = (
+    "EMSEQ_IDENTITY_SITES = config['emseq-identity']['sites']\n"
+    "EMSEQ_IDENTITY_MIN_DEPTH = config['emseq-identity']['min-depth']\n"
+    "EMSEQ_SUBJECT_TSV = config.get('emseq-identity', {}).get('subject-tsv', '')\n"
+)
+
+
+def _identity_errors(tmp_path, cfg, preamble=IDENTITY_PREAMBLE, include=True):
+    (tmp_path / "emseq_identity.smk").write_text("# module\n")
+    wrapper = tmp_path / "w.smk"
+    wrapper.write_text(preamble + ('include: "emseq_identity.smk"\n' if include else ""))
+    violations = ecc.validate_config(ecc.build_contract(wrapper), cfg)
+    return {tuple(v.path): v.message for v in violations if v.level == "error"}
+
+
+def _identity_cfg(tmp_path, header="library_id\tsubject\tsex", **extra):
+    key = tmp_path / "key.tsv"
+    key.write_text(header + "\n")
+    return {"emseq-identity": {"sites": {"hg38": "https://example.org/sites.vcf.gz"},
+                               "min-depth": 7, "subject-tsv": str(key), **extra}}
+
+
+def test_identity_config_passes(tmp_path):
+    assert _identity_errors(tmp_path, _identity_cfg(tmp_path)) == {}
+
+
+def test_identity_needs_sites_and_min_depth(tmp_path):
+    errors = _identity_errors(tmp_path, {"emseq-identity": {}})
+    assert set(errors) == {("emseq-identity", "sites"), ("emseq-identity", "min-depth")}
+
+
+def test_identity_sites_are_checked_per_reference(tmp_path):
+    cfg = _identity_cfg(tmp_path, sites={"hg38": "https://example.org/s.vcf.gz", "chr22": "absent.vcf.gz"})
+    assert set(_identity_errors(tmp_path, cfg)) == {("emseq-identity", "sites", "chr22")}
+    assert set(_identity_errors(tmp_path, _identity_cfg(tmp_path, sites={}))) == {("emseq-identity", "sites")}
+
+
+def test_identity_key_is_optional_but_checked_when_given(tmp_path):
+    cfg = _identity_cfg(tmp_path)
+    del cfg["emseq-identity"]["subject-tsv"]
+    assert _identity_errors(tmp_path, cfg) == {}
+    absent = _identity_errors(tmp_path, _identity_cfg(tmp_path, **{"subject-tsv": "absent.tsv"}))
+    assert "file not found" in absent[("emseq-identity", "subject-tsv")]
+    lacking = _identity_errors(tmp_path, _identity_cfg(tmp_path, header="library_id\tpatient"))
+    assert "lacks the column(s) subject" in lacking[("emseq-identity", "subject-tsv")]
+
+
+def test_identity_variable_left_out_of_the_wrapper(tmp_path):
+    lines = IDENTITY_PREAMBLE.splitlines(keepends=True)
+    errors = _identity_errors(tmp_path, _identity_cfg(tmp_path), preamble=lines[0] + lines[2])
+    assert set(errors) == {("EMSEQ_IDENTITY_MIN_DEPTH",)}
+
+
+def test_wrapper_without_the_identity_module_needs_none_of_it(tmp_path):
+    assert _identity_errors(tmp_path, {}, preamble="", include=False) == {}
+    contract = ecc.build_contract(REPO / "workflows" / "validation.smk")
+    assert contract.identity_keys == {} and contract.unassigned == []
+    assert not any(p[0] == "emseq-identity" for p in _paths(contract))

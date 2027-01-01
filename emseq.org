@@ -166,6 +166,7 @@ OUT_FA="${OUT_DIR}/chr22.test.fa.gz"
 OUT_LAMBDA="${OUT_DIR}/lambda.fa.gz"
 OUT_PUC19="${OUT_DIR}/pUC19.fa.gz"
 OUT_BLK="${OUT_DIR}/hg38-blacklist.v2.bed.gz"
+OUT_SITES="${OUT_DIR}/somalier_sites.chr22.vcf.gz"
 
 # NEW: bed outputs
 KEEP_BED="${OUT_DIR}/chr22.keep.bed"
@@ -181,6 +182,7 @@ LAMBDA_URL="https://www.ncbi.nlm.nih.gov/sviewer/viewer.fcgi?id=9626243&db=nucco
 PUC19_EFETCH="https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=L09137.2&rettype=fasta&retmode=text&tool=emseq_setup&email=anon@example.com"
 
 BLK_URL="https://raw.githubusercontent.com/Boyle-Lab/Blacklist/master/lists/hg38-blacklist.v2.bed.gz"
+SITES_URL="https://github.com/brentp/somalier/files/3412456/sites.hg38.vcf.gz"
 
 NREADS="${NREADS:-60000}"   # reads per mate for FASTQ clipping
 FQ_HEAD_LINES=$((NREADS * 4))
@@ -302,6 +304,10 @@ echo "[ref] hg38 blacklist → ${OUT_BLK}"
 fetch_all_gz "${BLK_URL}" "${OUT_BLK}"
 [[ -s "${OUT_BLK}" ]] || { echo "ERR: failed to write ${OUT_BLK}"; exit 1; }
 
+echo "[sites] Somalier hg38 sites on chr22 → ${OUT_SITES}"
+curl -fsSL "${SITES_URL}" | zcat | awk '/^#/ || $1 == "chr22"' | bgzip > "${OUT_SITES}"
+(( $(zcat "${OUT_SITES}" | grep -c '^chr22') > 0 )) || { echo "ERR: no site in ${OUT_SITES}"; exit 1; }
+
 
 # --- tiny paired FASTQs ---
 i=1
@@ -350,7 +356,7 @@ See [[id:93585550-c78e-45e1-8adc-92b4efbebbae][Generate test data test]]
 :export_file_name: README
 :END:
 
-The EM-seq repository provides two modular Snakemake workflows for enzymatic methylation sequencing data. Both are designed to be included from a project-specific wrapper Snakefile that defines samples, references, and resource limits.
+The EM-seq repository provides two modular Snakemake workflows for enzymatic methylation sequencing data, and an optional module that checks sample identity. All are designed to be included from a project-specific wrapper Snakefile that defines samples, references, and resource limits.
 
 **** Configuration
 
@@ -517,12 +523,13 @@ meth-map:
 
 ***** Conda environments
 
-Four conda environment YAMLs are provided in =config/=. Wrappers reference them by relative path. When running with =--use-conda=, Snakemake creates isolated prefix-based environments from these files.
+Five conda environment YAMLs are provided in =config/=. Wrappers reference them by relative path. When running with =--use-conda=, Snakemake creates isolated prefix-based environments from these files.
 
 | =emseq-conda-env.yaml=     | Core tools: samtools, mosdepth, R packages |
 | =methylkit-conda-env.yaml= | R/methylKit, annotatr, GenomicRanges       |
 | =haplotype-conda-env.yaml= | mhaptk (Java), htslib, pytabix             |
 | =deconv-conda-env.yaml=    | wgbs_tools and UXM dependencies            |
+| =emseq-identity-conda-env.yaml= | Somalier, samtools, pandas, MultiQC   |
 
 ***** Analysis module setup
 
@@ -647,6 +654,8 @@ The wrapper assigns all variables before =include: "emseq.smk"= (see the Wrapper
 | =emseq/qc/mosdepth_{lib}.{ref}.{aligner}.mosdepth.summary.txt=   | Coverage depth summary with threshold and quantization tracks                         |
 | =emseq/qc/{lib}_emseq_fastp.{html,json}=                         | Fastp trimming report                                                                 |
 | =emseq/qc/multiqc.html=                                          | Aggregated QC report across all samples                                               |
+| =emseq/identity/identity.{ref}.library_verdicts.tsv=               | Verdict of each library against the sample key, with the reason             |
+| =emseq/identity/identity.{ref}.flagged_pairs.tsv=                  | Pairs of libraries that disagree with the sample key                        |
 
 **** =emseq_analysis.smk= — Downstream Analysis
 
@@ -688,6 +697,32 @@ External tool repositories must be cloned before running (see =tools/setup_repos
 | =emseq/deconv/{lib}.{ref}.{aligner}.chr.beta=          | Per-CpG average methylation (wgbs_tools beta format)                    |
 | =emseq/deconv/uxm_results.csv=                         | Cell-type-of-origin deconvolution fractions across all samples          |
 
+**** =emseq_identity.smk=: Sample Identity Check (optional)
+
+Filtered BAMs and a sample key in, pairs and libraries that disagree with the key out. The method, its numbers, and its limits are in [[file:METHOD.md][METHOD.md]], Sample identity check.
+
+***** Wrapper variables
+
+The wrapper assigns these, in addition to the core variables, before =include: "emseq_identity.smk"=, and adds the outputs it wants to =rule all=. =workflows/test.smk= is a working example, and =config/test.yaml= holds the measured values.
+
+| =ENV_EMSEQ_IDENTITY=                                     | Conda environment YAML path                                                                        |
+| =EMSEQ_IDENTITY_SITES=                                   | Dict mapping each human reference to a Somalier site file (path or URL) with its chromosome names  |
+| =EMSEQ_IDENTITY_MIN_DEPTH=                               | Least read depth of a genotyped site (measured at 7)                                               |
+| =EMSEQ_IDENTITY_K=, =EMSEQ_IDENTITY_P=, =EMSEQ_IDENTITY_N_MIN= | k, p, and the fixed floor of N (1, 0.0587, 31)                                                     |
+| =EMSEQ_IDENTITY_SAME_REL=, =EMSEQ_IDENTITY_DIFF_REL=       | Relatedness limits of the two calls (0.8, 0.3)                                                     |
+| =EMSEQ_SUBJECT_TSV=                                      | Sample key with the columns =library_id=, =subject=, and an optional =sex=; an empty string for none |
+| =EMSEQ_IDENTITY_EARLIER=                                 | Optional. Dict mapping the libraries of earlier runs to their =.somalier= files                      |
+| =EMSEQ_IDENTITY_BAM=, =EMSEQ_IDENTITY_DEDUP_BAM=           | Optional. Functions from a library ID to a BAM, local or =gs://=, in place of the pipeline's own      |
+
+***** Outputs
+
+| =emseq/identity/identity.{ref}.library_verdicts.tsv= | One verdict per library (contradicted, confirmed, unconfirmed, not in key) with its reason |
+| =emseq/identity/identity.{ref}.flagged_pairs.tsv=    | Pairs whose call disagrees with the sample key                                             |
+| =emseq/identity/identity.{ref}.pair_calls.tsv=       | Relatedness, opposite-homozygous sites, shared sites, and call of every pair               |
+| =emseq/identity/identity.{ref}.libraries.tsv=        | Genotyped sites, their depth, and X and Y depth ratios beside the key's sex                |
+| =emseq/identity/{lib}.{ref}.somalier=                | Allele counts of one library, which a later run can read as an earlier extract             |
+| =emseq/qc/identity.{ref}.multiqc.html=               | MultiQC report of Somalier's relatedness tables                                            |
+
 **** Testing
 
 The repository includes in-repo test data and wrapper Snakefiles for both modules. Test data consists of real EM-seq reads subsetted to chr22 with matching spike-in references (pUC19, Lambda), blacklist regions, and analysis references (CpG sites, MHB blocks).
@@ -696,6 +731,7 @@ The repository includes in-repo test data and wrapper Snakefiles for both module
 
 - =workflows/test.smk= — tests the core module (=emseq.smk=) end-to-end: FASTQ → trimming → alignment (BWA-meth + Biscuit) → dedup → filter → methylation calling → QC
 - =workflows/test-analysis.smk= — tests the analysis module (=emseq_analysis.smk=): DMR calling → annotation
+- Both wrappers include the sample identity module. After a run of =workflows/test.smk=, =python tests/check_identity_outputs.py config/test.yaml= checks its outputs
 - =config/test.yaml= — shared test configuration defining samples, references, experiments, and conda environments
 
 To run locally:
@@ -748,6 +784,7 @@ python3 ~/repos/html/scripts/emacs_export_header_to_markdown.py --org_file ~/rep
   - [2026-11-22 Sun] Methylation calling for the sample and for the spike-in controls excludes the first five bases of read 2 by default (=--nOT 0,0,0,5 --nOB 0,0,5,0=). Tables made before this change count those bases.
   - [2026-11-24 Tue] =emseq_dedup= gives its name sort and its coordinate sort separate samtools temporary-file prefixes; with one shared prefix the two sorts in the pipe collided at production depth ("File exists"). =EMSEQ_PAIR_FILTER= compares the strand bits of the two mates as true or false; from [2026-09-25 Fri] to this date it kept one mate and dropped the other when both mates mapped to the reverse strand (flags 113 and 177).
   - [2026-11-25 Wed] The controls are aligned to one reference that holds the sample genome and every control (=emseq_align_bwameth_spike=), and =emseq_split_spike= writes the alignments of each control. Aligned to pUC19 alone, sample reads were counted as pUC19 and lowered its methylation (82.8% against 96.9% in 10.1 million trimmed read pairs of one sheared-DNA library). *Breaking:* wrappers must define =spike_host_ref=, the sample reference that the controls are aligned together with, and the combined reference is indexed once (about 2.3 hours for hg38 with =bwa-mem2 index=). Sample results are unchanged. The control tables of a project made before this change have the same names and count sample reads, so delete the files in =emseq/spike/= before the next run.
+  - [2026-12-31 Thu] Added the optional module =workflows/emseq_identity.smk=, which compares the SNP genotypes of every pair of libraries and checks them against the sample key. It has its own conda environment, and a wrapper that does not include it plans the same jobs as before.
 - wf/emseq/v5.1.0
   - [2026-04-07 Mon] Parameterized =align_method= in modules:
     - New required wrapper variable =emseq_align_methods= — list of alignment methods to run. Replaces hardcoded =["biscuit","bwa_meth"]= in =emseq_multiqc= and =emseq_analysis_uxm_deconv= rules.
@@ -1006,6 +1043,8 @@ jobs:
             --use-conda \
             --conda-frontend conda \
             --resources concurrency=50
+      - name: Check the sample identity outputs
+        run: micromamba run -n emseq python tests/check_identity_outputs.py config/test.yaml
 #+end_src
 
 **** Analysis dry run test
@@ -1241,6 +1280,25 @@ dependencies:
   - pandas
   - samtools
   - htslib
+#+end_src
+
+*** Sample identity check
+
+Kept apart from =emseq-conda-env.yaml=: a change to that file makes Snakemake rerun every rule of =emseq.smk= for every library of an existing project.
+
+#+begin_src yaml :tangle ./config/emseq-identity-conda-env.yaml :comments no
+name: emseq-identity
+channels:
+  - conda-forge
+  - bioconda
+
+dependencies:
+  - somalier=0.3.7
+  - samtools=1.25
+  - htslib
+  - curl
+  - pandas=3.1.2
+  - multiqc=1.35
 #+end_src
 
 ** Library
@@ -4855,6 +4913,839 @@ UXM deconvolution is currently checked only against production data. Add a groun
 :header-args:snakemake: :tangle no
 :END:
 
+** Sample identity check
+:PROPERTIES:
+:ID:       7fbdd1b1-cef3-45da-89f9-819b767cc982
+:header-args:snakemake: :tangle ./workflows/emseq_identity.smk
+:END:
+
+An optional module that genotypes every library at common SNPs and compares all pairs, so that a swapped or mislabeled library is flagged against the sample key. The method text is under [[id:065c6944-8708-4da2-b855-f849dbd669f1][Method]], Sample identity check. Unit tests: [[file:tests/unit/test_emseq_identity_calls.py]] and [[file:tests/unit/test_emseq_identity_sex.py]].
+
+*** Preamble
+
+#+begin_src snakemake
+# ============================================================================
+# emseq_identity.smk: optional SNP genotype identity check of EM-seq libraries
+# Tangled from emseq.org; do not edit directly.
+# ============================================================================
+# A wrapper opts in by including this file and naming its targets. It adds no
+# input to any rule of emseq.smk.
+#
+# Required wrapper-provided variables (must be in scope before include):
+#   R_EMSEQ, D_EMSEQ, D_REF, D_LOGS, D_BENCHMARK: as for emseq.smk
+#   emseq_library_ids           : list of library IDs
+#   ENV_EMSEQ_IDENTITY          : conda environment YAML path
+#   EMSEQ_IDENTITY_SITES        : dict of reference name to Somalier site file
+#                                 (path or URL) with that reference's
+#                                 chromosome names; human references only
+#   EMSEQ_IDENTITY_MIN_DEPTH    : least read depth of a genotyped site
+#   EMSEQ_IDENTITY_K            : opposite-homozygous sites that rule out one person
+#   EMSEQ_IDENTITY_P            : opposite-homozygous rate of two people
+#   EMSEQ_IDENTITY_N_MIN        : fewest shared sites at which a pair is called
+#   EMSEQ_IDENTITY_SAME_REL     : least relatedness of a same-person call
+#   EMSEQ_IDENTITY_DIFF_REL     : greatest relatedness of a not-same-person call
+#   EMSEQ_SUBJECT_TSV           : sample key with the columns library_id,
+#                                 subject, and an optional sex; "" for none
+# Optional wrapper-provided variables:
+#   EMSEQ_IDENTITY_EARLIER      : dict of library ID to the .somalier file of an
+#                                 earlier run of the cohort
+#   EMSEQ_IDENTITY_BAM          : function of a library ID that returns the BAM to
+#                                 genotype, a local path or a gs:// path (default:
+#                                 the filtered bwa-meth BAM)
+#   EMSEQ_IDENTITY_DEDUP_BAM    : function of a library ID that returns the BAM for
+#                                 the X and Y depths, or None to leave the library
+#                                 out of them (default: the deduplicated bwa-meth
+#                                 BAM)
+
+import os
+
+EMSEQ_IDENTITY_EARLIER = globals().get("EMSEQ_IDENTITY_EARLIER", {})
+
+_repeated = sorted(set(EMSEQ_IDENTITY_EARLIER) & set(emseq_library_ids))
+if _repeated:
+    raise ValueError(
+        f"EMSEQ_IDENTITY_EARLIER names libraries of this run: {', '.join(_repeated)}"
+    )
+
+
+def emseq_identity_repo_file(name):
+    """Path of a file of this repository, without the "./" that Snakemake warns of."""
+    return os.path.normpath(f"{R_EMSEQ}/{name}")
+
+
+def emseq_identity_bam(wildcards, name, kind):
+    """BAM of one library: the wrapper's function `name` when defined, else the pipeline's."""
+    if name in globals():
+        return globals()[name](wildcards.library_id)
+    return (
+        f"{D_EMSEQ}/bams/{wildcards.library_id}.{wildcards.emseq_ref_name}"
+        f".bwa_meth.coorsort.{kind}.bam"
+    )
+
+
+def emseq_identity_local(path):
+    """The BAM and its index as rule inputs; none for a bucket path, which is a parameter only."""
+    return [] if path.startswith("gs://") else [path, f"{path}.bai"]
+
+
+def emseq_identity_sex_tables(wildcards):
+    """X and Y tables of the run's libraries that have a BAM for them."""
+    have = globals().get("EMSEQ_IDENTITY_DEDUP_BAM", lambda library_id: True)
+    return [
+        f"{D_EMSEQ}/identity/{library_id}.{wildcards.emseq_ref_name}.sex.tsv"
+        for library_id in emseq_library_ids
+        if have(library_id)
+    ]
+#+end_src
+
+*** Rules
+
+#+begin_src snakemake
+rule emseq_identity_sites:
+    message: "Somalier sites that are transversions, which cytosine conversion cannot imitate"
+    conda: ENV_EMSEQ_IDENTITY
+    input:
+        lambda wc: [] if "://" in EMSEQ_IDENTITY_SITES[wc.emseq_ref_name] else EMSEQ_IDENTITY_SITES[wc.emseq_ref_name],
+    log:
+        cmd = f"{D_LOGS}/{{emseq_ref_name}}_emseq_identity_sites.log",
+    params:
+        source = lambda wc: EMSEQ_IDENTITY_SITES[wc.emseq_ref_name],
+    wildcard_constraints:
+        emseq_ref_name = "|".join(EMSEQ_IDENTITY_SITES),
+    output:
+        vcf = f"{D_REF}/identity/{{emseq_ref_name}}.somalier_sites.transversions.vcf.gz",
+        tbi = f"{D_REF}/identity/{{emseq_ref_name}}.somalier_sites.transversions.vcf.gz.tbi",
+    shell:
+        """
+        exec &>> "{log.cmd}"
+        echo "[identity-sites] $(date) ref={wildcards.emseq_ref_name} source={params.source}"
+        mkdir -p "$(dirname "{output.vcf}")"
+        source="{params.source}"
+        if [[ "$source" == *://* ]]; then
+          curl -sSL --fail --retry 5 -o "{output.vcf}.source" "$source"
+          source="{output.vcf}.source"
+        fi
+        # C/T and G/A sites are dropped: conversion reads an unmethylated C as T
+        gzip -dc "$source" \
+          | awk -F'\\t' '/^#/ {{print; next}} length($4) == 1 && length($5) == 1 && $4 $5 !~ /^(CT|TC|GA|AG)$/' \
+          | bgzip > "{output.vcf}"
+        rm -f "{output.vcf}.source"
+        tabix -f -p vcf "{output.vcf}"
+        sites=$(gzip -dc "{output.vcf}" | grep -vc '^#' || true)
+        echo "[identity-sites] $sites transversion sites"
+        [[ "$sites" -gt 0 ]]
+        """
+
+rule emseq_identity_extract:
+    message: "Count alleles of one library at the identity sites"
+    conda: ENV_EMSEQ_IDENTITY
+    input:
+        bam   = lambda wc: emseq_identity_local(emseq_identity_bam(wc, "EMSEQ_IDENTITY_BAM", "filt")),
+        sites = f"{D_REF}/identity/{{emseq_ref_name}}.somalier_sites.transversions.vcf.gz",
+        fasta = f"{D_REF}/bwa_meth/{{emseq_ref_name}}/{{emseq_ref_name}}.fa",
+        fai   = f"{D_REF}/bwa_meth/{{emseq_ref_name}}/{{emseq_ref_name}}.fa.fai",
+    log:
+        cmd = f"{D_LOGS}/{{library_id}}.{{emseq_ref_name}}_emseq_identity_extract.log",
+    benchmark:
+        f"{D_BENCHMARK}/{{library_id}}.{{emseq_ref_name}}_emseq_identity_extract.tsv"
+    params:
+        bam = lambda wc: emseq_identity_bam(wc, "EMSEQ_IDENTITY_BAM", "filt"),
+    wildcard_constraints:
+        emseq_ref_name = "|".join(EMSEQ_IDENTITY_SITES),
+    threads: 1
+    retries: 2
+    output:
+        f"{D_EMSEQ}/identity/{{library_id}}.{{emseq_ref_name}}.somalier",
+    shell:
+        """
+        exec &>> "{log.cmd}"
+        echo "[identity-extract] $(date) lib={wildcards.library_id} ref={wildcards.emseq_ref_name} bam={params.bam}"
+        tmp=$(mktemp -d -p "$(dirname "$(realpath -m "{output}")")" extract.XXXXXX)
+        trap 'rm -rf "$tmp"' EXIT
+        bam="{params.bam}"
+        sites=$(realpath "{input.sites}")
+        fasta=$(realpath -s "{input.fasta}")
+        out=$(realpath -m "{output}")
+        if [[ "$bam" == gs://* ]]; then
+          export GCS_OAUTH_TOKEN=$(gcloud auth print-access-token)
+        else
+          bam=$(realpath -s "$bam")
+        fi
+        # bwa-meth names the read group after the FASTQ files, so the sample name
+        # is set here. htslib writes the index of a bucket BAM to the working
+        # directory.
+        cd "$tmp"
+        SOMALIER_SAMPLE_NAME="{wildcards.library_id}" \
+          somalier extract -s "$sites" -f "$fasta" -d out "$bam" 2>&1 | tee extract.log
+        # a failed read from the bucket is an htslib message, not an exit status
+        if grep -q '^\\[E::' extract.log; then exit 1; fi
+        mv out/*.somalier "$out"
+        """
+
+rule emseq_identity_sex:
+    message: "X and Y read depth of one library against its autosomes"
+    conda: ENV_EMSEQ_IDENTITY
+    input:
+        bam    = lambda wc: emseq_identity_local(emseq_identity_bam(wc, "EMSEQ_IDENTITY_DEDUP_BAM", "deduped")),
+        script = emseq_identity_repo_file("scripts/emseq_identity_sex.py"),
+    log:
+        cmd = f"{D_LOGS}/{{library_id}}.{{emseq_ref_name}}_emseq_identity_sex.log",
+    params:
+        bam = lambda wc: emseq_identity_bam(wc, "EMSEQ_IDENTITY_DEDUP_BAM", "deduped"),
+    wildcard_constraints:
+        emseq_ref_name = "|".join(EMSEQ_IDENTITY_SITES),
+    retries: 2
+    output:
+        f"{D_EMSEQ}/identity/{{library_id}}.{{emseq_ref_name}}.sex.tsv",
+    shell:
+        """
+        exec 2>> "{log.cmd}"
+        echo "[identity-sex] $(date) lib={wildcards.library_id} ref={wildcards.emseq_ref_name} bam={params.bam}" >&2
+        bam="{params.bam}"
+        script=$(realpath "{input.script}")
+        out=$(realpath -m "{output}")
+        if [[ "$bam" == gs://* ]]; then
+          export GCS_OAUTH_TOKEN=$(gcloud auth print-access-token)
+        else
+          bam=$(realpath -s "$bam")
+        fi
+        tmp=$(mktemp -d -p "$(dirname "$(realpath -m "{output}")")" sex.XXXXXX)
+        trap 'rm -rf "$tmp"' EXIT
+        cd "$tmp"
+        samtools idxstats "$bam" > idxstats.txt
+        python "$script" "{wildcards.library_id}" < idxstats.txt > "$out"
+        """
+
+rule emseq_identity_relate:
+    message: "Compare the genotypes of every pair of libraries"
+    conda: ENV_EMSEQ_IDENTITY
+    input:
+        extracts = lambda wc: expand(
+            f"{D_EMSEQ}/identity/{{library_id}}.{wc.emseq_ref_name}.somalier",
+            library_id=emseq_library_ids,
+        ) + list(EMSEQ_IDENTITY_EARLIER.values()),
+        sites = f"{D_REF}/identity/{{emseq_ref_name}}.somalier_sites.transversions.vcf.gz",
+        key = [EMSEQ_SUBJECT_TSV] if EMSEQ_SUBJECT_TSV else [],
+    log:
+        cmd = f"{D_LOGS}/{{emseq_ref_name}}_emseq_identity_relate.log",
+    benchmark:
+        f"{D_BENCHMARK}/{{emseq_ref_name}}_emseq_identity_relate.tsv"
+    params:
+        min_depth = EMSEQ_IDENTITY_MIN_DEPTH,
+        libraries = " ".join([*emseq_library_ids, *EMSEQ_IDENTITY_EARLIER]),
+        prefix    = lambda wc, output: output.pairs.removesuffix(".pairs.tsv"),
+    wildcard_constraints:
+        emseq_ref_name = "|".join(EMSEQ_IDENTITY_SITES),
+    output:
+        pairs    = f"{D_EMSEQ}/identity/relate.{{emseq_ref_name}}.pairs.tsv",
+        samples  = f"{D_EMSEQ}/identity/relate.{{emseq_ref_name}}.samples.tsv",
+        html     = f"{D_EMSEQ}/identity/relate.{{emseq_ref_name}}.html",
+        expected = f"{D_EMSEQ}/identity/relate.{{emseq_ref_name}}.expected_groups.csv",
+    shell:
+        """
+        exec &>> "{log.cmd}"
+        echo "[identity-relate] $(date) ref={wildcards.emseq_ref_name} min_depth={params.min_depth}"
+        # one line per subject of the key with two or more libraries here
+        : > "{output.expected}"
+        if [[ -n "{input.key}" ]]; then
+          tr ' ' '\\n' <<< "{params.libraries}" \
+            | awk -F'\\t' 'FNR == NR {{here[$1]; next}}
+                FNR == 1 {{for (i = 1; i <= NF; i++) col[$i] = i; next}}
+                $col["library_id"] in here {{
+                  s = $col["subject"]; n[s]++; ids[s] = ids[s] (n[s] > 1 ? "," : "") $col["library_id"]}}
+                END {{for (s in n) if (n[s] > 1) print ids[s]}}' - <(tr -d '\\r' < "{input.key}") \
+            | sort > "{output.expected}"
+        fi
+        groups=()
+        if [[ -s "{output.expected}" ]]; then groups=(-g "{output.expected}"); fi
+        # Above 447 libraries Somalier otherwise writes only a random share of
+        # the pairs at low relatedness
+        export SOMALIER_REPORT_ALL_PAIRS=1
+        # the site file changes only the homozygous counts of the sample table
+        somalier relate -s "{input.sites}" --min-depth {params.min_depth} ${{groups[@]+"${{groups[@]}}"}} \
+          -o "{params.prefix}" {input.extracts}
+        """
+
+rule emseq_identity_calls:
+    message: "Call every pair and check every library against the sample key"
+    conda: ENV_EMSEQ_IDENTITY
+    input:
+        pairs   = f"{D_EMSEQ}/identity/relate.{{emseq_ref_name}}.pairs.tsv",
+        samples = f"{D_EMSEQ}/identity/relate.{{emseq_ref_name}}.samples.tsv",
+        sex     = emseq_identity_sex_tables,
+        key     = [EMSEQ_SUBJECT_TSV] if EMSEQ_SUBJECT_TSV else [],
+        script  = emseq_identity_repo_file("scripts/emseq_identity_calls.py"),
+    log:
+        cmd = f"{D_LOGS}/{{emseq_ref_name}}_emseq_identity_calls.log",
+    params:
+        libraries = emseq_library_ids,
+        earlier   = list(EMSEQ_IDENTITY_EARLIER),
+        key       = f'--key "{EMSEQ_SUBJECT_TSV}"' if EMSEQ_SUBJECT_TSV else "",
+        k         = EMSEQ_IDENTITY_K,
+        p         = EMSEQ_IDENTITY_P,
+        n_min     = EMSEQ_IDENTITY_N_MIN,
+        same_rel  = EMSEQ_IDENTITY_SAME_REL,
+        diff_rel  = EMSEQ_IDENTITY_DIFF_REL,
+    wildcard_constraints:
+        emseq_ref_name = "|".join(EMSEQ_IDENTITY_SITES),
+    output:
+        pairs     = f"{D_EMSEQ}/identity/identity.{{emseq_ref_name}}.pair_calls.tsv",
+        flagged   = f"{D_EMSEQ}/identity/identity.{{emseq_ref_name}}.flagged_pairs.tsv",
+        verdicts  = f"{D_EMSEQ}/identity/identity.{{emseq_ref_name}}.library_verdicts.tsv",
+        libraries = f"{D_EMSEQ}/identity/identity.{{emseq_ref_name}}.libraries.tsv",
+    shell:
+        """
+        exec &>> "{log.cmd}"
+        echo "[identity-calls] $(date) ref={wildcards.emseq_ref_name}"
+        python "{input.script}" \
+          "{input.pairs}" "{input.samples}" \
+          "{output.pairs}" "{output.flagged}" "{output.verdicts}" "{output.libraries}" \
+          --libraries {params.libraries} \
+          --earlier {params.earlier} \
+          --sex {input.sex} \
+          {params.key} \
+          --k {params.k} --p {params.p} --n-min {params.n_min} \
+          --same-relatedness {params.same_rel} --different-relatedness {params.diff_rel}
+        """
+
+rule emseq_identity_multiqc:
+    message: "MultiQC report of the Somalier relatedness tables, apart from the pipeline's report"
+    conda: ENV_EMSEQ_IDENTITY
+    input:
+        pairs   = f"{D_EMSEQ}/identity/relate.{{emseq_ref_name}}.pairs.tsv",
+        samples = f"{D_EMSEQ}/identity/relate.{{emseq_ref_name}}.samples.tsv",
+        config  = emseq_identity_repo_file("config/emseq-identity-multiqc.yaml"),
+    log:
+        cmd = f"{D_LOGS}/{{emseq_ref_name}}_emseq_identity_multiqc.log",
+    wildcard_constraints:
+        emseq_ref_name = "|".join(EMSEQ_IDENTITY_SITES),
+    output:
+        html = f"{D_EMSEQ}/qc/identity.{{emseq_ref_name}}.multiqc.html",
+        data = directory(f"{D_EMSEQ}/qc/identity.{{emseq_ref_name}}.multiqc_data"),
+    shell:
+        """
+        exec &>> "{log.cmd}"
+        echo "[identity-multiqc] $(date) ref={wildcards.emseq_ref_name}"
+        multiqc "{input.pairs}" "{input.samples}" \
+          --force --config "{input.config}" \
+          --outdir "$(dirname "{output.html}")" \
+          --filename "$(basename "{output.html}")"
+        """
+#+end_src
+
+*** MultiQC configuration
+
+MultiQC 1.35 finds Somalier's pair table by a column name, =hom_concordance=, that Somalier 0.3.7 no longer writes, so the search is by file name here. The sex plot and the X and Y columns are left out, because the filtered BAMs can hold no X or Y reads.
+
+#+begin_src yaml :tangle ./config/emseq-identity-multiqc.yaml :comments no
+sp:
+  somalier/pairs:
+    fn: "*.pairs.tsv"
+    contents: "concordance"
+# keep library IDs as they are
+fn_clean_sample_names: false
+remove_sections:
+  - somalier-sexcheck
+table_columns_visible:
+  somalier_stats:
+    original_pedigree_sex: false
+    sex: false
+    X_het: false
+    X_hom_ref: false
+    X_hom_alt: false
+    X_n: false
+    X_depth_mean: false
+    Y_n: false
+    Y_depth_mean: false
+#+end_src
+
+*** Pair calls and library verdicts
+
+#+begin_src python :tangle ./scripts/emseq_identity_calls.py
+#!/usr/bin/env python3
+"""
+Call library pairs from SNP genotypes and check the libraries against the key.
+
+Usage:
+    emseq_identity_calls.py PAIRS SAMPLES
+        OUT_PAIRS OUT_FLAGGED OUT_VERDICTS OUT_LIBRARIES
+        --libraries ID [ID ...] [--earlier ID [ID ...]]
+        [--key KEY.tsv] [--sex SEX.tsv [SEX.tsv ...]]
+        --k K --p P --n-min N_MIN --same-relatedness R --different-relatedness R
+
+Inputs:
+    PAIRS, SAMPLES  the pairs.tsv and samples.tsv of `somalier relate`, which
+                    must hold every pair (SOMALIER_REPORT_ALL_PAIRS)
+    --key           sample key with the columns library_id, subject, and an
+                    optional sex; without it the libraries are only grouped
+    --sex           tables of emseq_identity_sex.py, one library each
+
+Outputs (tab-separated; lines that start with # precede the column names):
+    OUT_PAIRS       one row per pair with its call
+    OUT_FLAGGED     pairs whose call disagrees with the key
+    OUT_VERDICTS    one row per library with its verdict and the reason
+    OUT_LIBRARIES   genotyped sites, depth, and X and Y depth ratios
+
+The call and the verdicts are described in the Method document under "Sample
+identity check".
+"""
+
+import argparse
+import math
+import sys
+from itertools import combinations
+from pathlib import Path
+
+import pandas as pd
+
+SAME = "same_person"
+DIFFERENT = "not_same_person"
+AMBIGUOUS = "ambiguous"
+NOT_CALLABLE = "not_callable"
+
+VERDICTS = ["contradicted", "confirmed", "unconfirmed", "not_in_key"]
+NO_KEY = "no_key"
+
+REASON_OTHER_SUBJECT = "same person as a library of another subject"
+REASON_SPLIT = "not the same person as another library of its subject"
+REASON_CONFIRMED = "same person as another library of its subject"
+REASON_ALONE = "no other library of its subject"
+REASON_CONFLICTING = (
+    "conflicting: its same-person group holds a pair called not the same person"
+)
+REASON_NOT_CALLABLE = "every pair with its subject's other libraries is not callable"
+REASON_OTHERS_CONTRADICTED = (
+    "its subject's other libraries are all contradicted: they match another subject"
+)
+REASON_AMBIGUOUS = "a pair with its subject's other libraries is ambiguous"
+REASON_MIXED = "its subject's other libraries are not callable or match another subject"
+
+
+# =============================================================================
+# SECTION: PARSE
+# =============================================================================
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Call library pairs from SNP genotypes and check the sample key."
+    )
+    parser.add_argument("pairs", type=Path)
+    parser.add_argument("samples", type=Path)
+    parser.add_argument("out_pairs", type=Path)
+    parser.add_argument("out_flagged", type=Path)
+    parser.add_argument("out_verdicts", type=Path)
+    parser.add_argument("out_libraries", type=Path)
+    parser.add_argument("--libraries", nargs="+", required=True, metavar="ID")
+    parser.add_argument("--earlier", nargs="*", default=[], metavar="ID")
+    parser.add_argument("--key", type=Path)
+    parser.add_argument("--sex", nargs="*", default=[], type=Path)
+    parser.add_argument("--k", type=int, required=True)
+    parser.add_argument("--p", type=float, required=True)
+    parser.add_argument("--n-min", type=int, required=True)
+    parser.add_argument("--same-relatedness", type=float, required=True)
+    parser.add_argument("--different-relatedness", type=float, required=True)
+    return parser.parse_args()
+
+
+def read_key(path) -> pd.DataFrame:
+    """
+    Sample key indexed by library_id.
+
+    Raises ValueError on a missing column, a repeated library, or a blank field.
+    """
+    key = pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False)
+    missing = [c for c in ("library_id", "subject") if c not in key.columns]
+    if missing:
+        raise ValueError(f"{path} lacks the column(s): {', '.join(missing)}")
+    for column in ("library_id", "subject"):
+        if (key[column].str.strip() == "").any():
+            raise ValueError(f"{path} has a row with no {column}")
+    repeated = sorted(key.library_id[key.library_id.duplicated()].unique())
+    if repeated:
+        raise ValueError(
+            f"{path} lists a library more than once: {', '.join(repeated)}"
+        )
+    return key.set_index("library_id")
+
+
+def read_relate(pairs_path, samples_path) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Pairs and samples of `somalier relate`, with library IDs as text."""
+    pairs = pd.read_csv(
+        pairs_path, sep="\t", dtype={"#sample_a": str, "sample_b": str}
+    ).rename(
+        columns={
+            "#sample_a": "library_a",
+            "sample_b": "library_b",
+            "ibs0": "opposite_hom_sites",
+            "n": "shared_sites",
+        }
+    )
+    samples = pd.read_csv(samples_path, sep="\t", dtype={"sample_id": str})
+    return pairs, samples.set_index("sample_id")
+
+
+def check_names(names, libraries, earlier, key) -> None:
+    """Raise on an unknown or repeated name, or a library without genotypes."""
+    names = list(names)
+    repeated = sorted({n for n in names if names.count(n) > 1})
+    if repeated:
+        raise ValueError(f"extract files share a sample name: {', '.join(repeated)}")
+    known = (
+        set(libraries) | set(earlier) | (set(key.index) if key is not None else set())
+    )
+    unknown = sorted(set(names) - known)
+    if unknown:
+        raise ValueError(
+            "sample name(s) that are not a library of the run, an earlier extract, "
+            f"or a row of the key: {', '.join(unknown)}"
+        )
+    absent = sorted(set(libraries) - set(names))
+    if absent:
+        raise ValueError(f"no genotypes for library: {', '.join(absent)}")
+
+
+# =============================================================================
+# SECTION: PAIR CALLS
+# =============================================================================
+
+
+def probability_below(k: int, n: int, p: float) -> float:
+    """Probability that a binomial(n, p) count is below k."""
+    return sum(
+        math.comb(n, i) * p**i * (1 - p) ** (n - i) for i in range(min(k, n + 1))
+    )
+
+
+def run_based_sites(k: int, p: float, n_pairs: int) -> int:
+    """
+    Smallest shared-site count that keeps chance matches below one pair.
+
+    At that count, fewer than one of n_pairs pairs of two people is expected to
+    read fewer than k opposite-homozygous sites.
+    """
+    n = 0
+    while n_pairs * probability_below(k, n, p) >= 1:
+        n += 1
+    return n
+
+
+def minimum_sites(k: int, p: float, n_pairs: int, n_min: int) -> tuple[int, str, float]:
+    """Minimum shared-site count N, what set it, and the expected pairs below k."""
+    from_run = run_based_sites(k, p, n_pairs)
+    n = max(from_run, n_min)
+    set_by = "number of pairs" if from_run > n_min else "fixed floor"
+    return n, set_by, n_pairs * probability_below(k, n, p)
+
+
+def call_pair(relatedness, opposite, shared, n, k, same_line, different_line) -> str:
+    """Call one pair; n is the minimum number of shared sites."""
+    if shared < n:
+        return NOT_CALLABLE
+    if opposite < k and relatedness >= same_line:
+        return SAME
+    if opposite >= k and relatedness <= different_line:
+        return DIFFERENT
+    return AMBIGUOUS
+
+
+# =============================================================================
+# SECTION: LIBRARY VERDICTS
+# =============================================================================
+
+
+def connected_groups(libraries, calls) -> list[list[str]]:
+    """Sets of libraries connected by same-person calls, in sorted order."""
+    left, groups = sorted(libraries), []
+    while left:
+        group, queue = {left[0]}, [left[0]]
+        while queue:
+            a = queue.pop()
+            for b in left:
+                if b not in group and calls.get(frozenset((a, b))) == SAME:
+                    group.add(b)
+                    queue.append(b)
+        groups.append(sorted(group))
+        left = [x for x in left if x not in group]
+    return groups
+
+
+def holds_different_pair(group, calls) -> bool:
+    return any(calls.get(frozenset(x)) == DIFFERENT for x in combinations(group, 2))
+
+
+def library_verdicts(libraries, calls, subjects) -> dict[str, tuple[str, str]]:
+    """
+    Verdict and reason of every library.
+
+    calls maps frozenset((a, b)) to a pair call, subjects maps the libraries of
+    the key to their subject (None: no key was given).
+    """
+    if subjects is None:
+        return {x: (NO_KEY, "") for x in libraries}
+    keyed = [x for x in libraries if x in subjects]
+    out = {
+        x: ("not_in_key", "no row in the sample key")
+        for x in libraries
+        if x not in subjects
+    }
+
+    def call(a, b):
+        return calls.get(frozenset((a, b)))
+
+    crossed = {
+        a
+        for a in keyed
+        for b in keyed
+        if subjects[a] != subjects[b] and call(a, b) == SAME
+    }
+    for subject in sorted({subjects[x] for x in keyed}):
+        members = [x for x in keyed if subjects[x] == subject]
+        groups = connected_groups([x for x in members if x not in crossed], calls)
+        split = set()
+        for g, h in combinations(groups, 2):
+            if any(call(a, b) == DIFFERENT for a in g for b in h):
+                split.update(g, h)
+        conflicting = {x for g in groups if holds_different_pair(g, calls) for x in g}
+        for a in members:
+            others = [b for b in members if b != a]
+            states = {call(a, b) for b in others}
+            matches = [b for b in others if call(a, b) == SAME]
+            if a in crossed:
+                out[a] = ("contradicted", REASON_OTHER_SUBJECT)
+            elif a in split:
+                out[a] = ("contradicted", REASON_SPLIT)
+            elif a in conflicting:
+                out[a] = ("unconfirmed", REASON_CONFLICTING)
+            elif matches:
+                note = (
+                    "; each of them also matches another subject"
+                    if all(b in crossed for b in matches)
+                    else ""
+                )
+                out[a] = ("confirmed", REASON_CONFIRMED + note)
+            elif not others:
+                out[a] = ("unconfirmed", REASON_ALONE)
+            elif states == {NOT_CALLABLE}:
+                out[a] = ("unconfirmed", REASON_NOT_CALLABLE)
+            elif all(b in crossed for b in others):
+                out[a] = ("unconfirmed", REASON_OTHERS_CONTRADICTED)
+            elif AMBIGUOUS in states:
+                out[a] = ("unconfirmed", REASON_AMBIGUOUS)
+            else:
+                out[a] = ("unconfirmed", REASON_MIXED)
+    return out
+
+
+# =============================================================================
+# SECTION: TABLES
+# =============================================================================
+
+
+def key_relation(a, b, subjects) -> str:
+    if subjects is None:
+        return NO_KEY
+    if a not in subjects or b not in subjects:
+        return "not_in_key"
+    return "same_subject" if subjects[a] == subjects[b] else "different_subject"
+
+
+def flag(relation, call) -> str:
+    """Why a pair disagrees with the key, or an empty string."""
+    if relation == "same_subject" and call == DIFFERENT:
+        return "one subject in the key, not the same person"
+    if relation == "different_subject" and call == SAME:
+        return "different subjects in the key, same person"
+    return ""
+
+
+def call_table(pairs, subjects, n, k, same_line, different_line) -> pd.DataFrame:
+    """Numbers from `relate`, the call, what the key says, and the flag."""
+    t = pairs[
+        ["library_a", "library_b", "relatedness", "opposite_hom_sites", "shared_sites"]
+    ].copy()
+    t["call"] = [
+        call_pair(r, o, s, n, k, same_line, different_line)
+        for r, o, s in zip(t.relatedness, t.opposite_hom_sites, t.shared_sites)
+    ]
+    t["key"] = [key_relation(a, b, subjects) for a, b in zip(t.library_a, t.library_b)]
+    t["flag"] = [flag(r, c) for r, c in zip(t.key, t.call)]
+    for side in "ab":
+        t[f"subject_{side}"] = [
+            (subjects or {}).get(x, "") for x in t[f"library_{side}"]
+        ]
+    return t
+
+
+def verdict_table(names, libraries, calls, subjects) -> pd.DataFrame:
+    """Verdict, same-person matches, and same-person group of every library."""
+    verdicts = library_verdicts(names, calls, subjects)
+    groups = connected_groups(names, calls)
+    group_of = {x: (i, g) for i, g in enumerate(groups, 1) for x in g}
+    rows = []
+    for a in names:
+        number, group = group_of[a]
+        matches = [b for b in names if b != a and calls.get(frozenset((a, b))) == SAME]
+        rows.append(
+            {
+                "library_id": a,
+                "set": "run" if a in libraries else "earlier",
+                "subject": (subjects or {}).get(a, ""),
+                "verdict": verdicts[a][0],
+                "reason": verdicts[a][1],
+                "same_person_as": ",".join(matches),
+                "same_person_group": number,
+                "group_conflicting": "yes"
+                if holds_different_pair(group, calls)
+                else "no",
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def library_table(names, samples, sex_tables, key) -> pd.DataFrame:
+    """Genotyped sites, their depth, X and Y ratios, and the key's sex."""
+    ratios = {}
+    for path in sex_tables:
+        row = pd.read_csv(path, sep="\t", dtype={"library_id": str}).iloc[0]
+        ratios[row.library_id] = (row.x_ratio, row.y_ratio)
+    s = samples.loc[names]
+    nan = float("nan")
+    has_sex = key is not None and "sex" in key.columns
+    return pd.DataFrame(
+        {
+            "library_id": names,
+            "genotyped_sites": (s.n_hom_ref + s.n_het + s.n_hom_alt).to_numpy(),
+            "genotyped_site_depth": s.gt_depth_mean.to_numpy(),
+            "x_autosome_ratio": [ratios.get(x, (nan, nan))[0] for x in names],
+            "y_autosome_ratio": [ratios.get(x, (nan, nan))[1] for x in names],
+            "key_sex": [key.sex.get(x, "") if has_sex else "" for x in names],
+        }
+    )
+
+
+def write_table(path, table, header) -> None:
+    with open(path, "w") as out:
+        out.writelines(f"# {line}\n" for line in header)
+        table.to_csv(out, sep="\t", index=False, na_rep="NA")
+
+
+def main() -> int:
+    args = parse_args()
+    try:
+        key = read_key(args.key) if args.key else None
+        pairs, samples = read_relate(args.pairs, args.samples)
+        check_names(samples.index, args.libraries, args.earlier, key)
+        names = sorted(samples.index)
+        expected = len(names) * (len(names) - 1) // 2
+        if len(pairs) != expected:
+            raise ValueError(
+                f"{args.pairs} holds {len(pairs)} pairs of {len(names)} libraries, "
+                f"not {expected}"
+            )
+    except ValueError as err:
+        print(f"[identity-calls] error: {err}", file=sys.stderr)
+        return 1
+
+    subjects = None if key is None else key.subject.to_dict()
+    n, set_by, chance = minimum_sites(args.k, args.p, len(pairs), args.n_min)
+    table = call_table(
+        pairs, subjects, n, args.k, args.same_relatedness, args.different_relatedness
+    )
+    calls = {
+        frozenset((a, b)): c
+        for a, b, c in zip(table.library_a, table.library_b, table.call)
+    }
+    verdicts = verdict_table(names, set(args.libraries), calls, subjects)
+    flagged = table[table.flag != ""]
+    counts = verdicts.verdict.value_counts()
+    counts = {v: int(counts.get(v, 0)) for v in ([NO_KEY] if key is None else VERDICTS)}
+
+    call_counts = table.call.value_counts()
+    header = [
+        f"k (opposite-homozygous sites): {args.k}",
+        f"p (different-person opposite-homozygous rate): {args.p}",
+        f"N (minimum shared sites): {n}",
+        f"N set by: {set_by} (floor {args.n_min}, {len(pairs)} pairs)",
+        f"expected different-person pairs below k by chance at N: {chance:.3g}",
+        f"same-person relatedness: {args.same_relatedness} or more",
+        f"not-the-same-person relatedness: {args.different_relatedness} or less",
+    ] + [
+        f"pairs {c}: {int(call_counts.get(c, 0))}"
+        for c in (SAME, DIFFERENT, AMBIGUOUS, NOT_CALLABLE)
+    ]
+    summary = [f"libraries {v}: {c}" for v, c in counts.items()] + [
+        f"pairs flagged against the key: {len(flagged)}"
+    ]
+    write_table(args.out_pairs, table, header)
+    write_table(args.out_flagged, flagged, header[:7])
+    write_table(args.out_verdicts, verdicts, summary)
+    write_table(args.out_libraries, library_table(names, samples, args.sex, key), [])
+    print("\n".join(header + summary), file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+#+end_src
+
+*** X and Y depth ratios
+
+#+begin_src python :tangle ./scripts/emseq_identity_sex.py
+#!/usr/bin/env python3
+"""
+X and Y read depth of one library against its autosomes, from `samtools idxstats`.
+
+Usage:
+    samtools idxstats BAM | emseq_identity_sex.py LIBRARY_ID > SEX.tsv
+
+Writes library_id, x_ratio, and y_ratio: mapped reads per base of the
+chromosome over mapped reads per base of chromosomes 1 to 22. A ratio is NA
+when the chromosome is not in the header or the autosomes hold no read. No sex
+is inferred: tumor X and Y copy number shifts both ratios.
+"""
+
+import argparse
+import math
+import sys
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="X and Y depth ratios from idxstats.")
+    parser.add_argument("library_id")
+    return parser.parse_args()
+
+
+def depth_ratios(lines) -> tuple[float, float]:
+    """X and Y mapped reads per base over the autosomes' mapped reads per base."""
+    length, mapped = {}, {}
+    for line in lines:
+        chrom, size, reads, _ = line.rstrip("\n").split("\t")
+        name = chrom.removeprefix("chr")
+        part = "auto" if name in {str(i) for i in range(1, 23)} else name
+        length[part] = length.get(part, 0) + int(size)
+        mapped[part] = mapped.get(part, 0) + int(reads)
+    if not mapped.get("auto"):
+        return float("nan"), float("nan")
+    autosomes = mapped["auto"] / length["auto"]
+    return tuple(
+        mapped[x] / length[x] / autosomes if x in length else float("nan")
+        for x in ("X", "Y")
+    )
+
+
+def main() -> int:
+    args = parse_args()
+    ratios = ["NA" if math.isnan(r) else f"{r:.4f}" for r in depth_ratios(sys.stdin)]
+    print("library_id\tx_ratio\ty_ratio")
+    print("\t".join([args.library_id, *ratios]))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+#+end_src
+
 ** Reference preparation
 :PROPERTIES:
 :header-args: :tangle no
@@ -4964,6 +5855,7 @@ envs:
   methylkit: "../config/methylkit-conda-env.yaml"
   haplotype: "../config/haplotype-conda-env.yaml"
   deconv: "../config/deconv-conda-env.yaml"
+  emseq-identity: "../config/emseq-identity-conda-env.yaml"
 repos:
   emseq: "."
   mhaptools: ~/repos/mHapTools
@@ -4991,6 +5883,20 @@ deconv:
 library-ids: ["lib001", "lib002", "lib003", "lib003b", "lib004"]
 keep-bed: "tests/full/inputs/chr22.keep.bed"
 exclude-bed: "tests/full/inputs/chr22.exclude.blacklist.bed.gz"
+
+# -----------------------------
+# Sample identity check (numbers: METHOD.md, Sample identity check)
+# -----------------------------
+emseq-identity:
+  sites:
+    chr22: tests/full/inputs/somalier_sites.chr22.vcf.gz
+  subject-tsv: tests/identity_subjects.tsv
+  min-depth: 7
+  k: 1
+  p: 0.0587
+  n-min: 31
+  same-person-relatedness: 0.8
+  different-person-relatedness: 0.3
 
 # -----------------------------
 # Reference assemblies (primary + spike)
@@ -5084,6 +5990,17 @@ KEEP_BED = config["keep-bed"]
 EXCL_BED = config["exclude-bed"]
 meth_map = config["meth-map"]
 
+# --- Sample identity check ---
+ENV_EMSEQ_IDENTITY = config['envs']['emseq-identity']
+EMSEQ_IDENTITY_SITES = config['emseq-identity']['sites']
+EMSEQ_IDENTITY_MIN_DEPTH = config['emseq-identity']['min-depth']
+EMSEQ_IDENTITY_K = config['emseq-identity']['k']
+EMSEQ_IDENTITY_P = config['emseq-identity']['p']
+EMSEQ_IDENTITY_N_MIN = config['emseq-identity']['n-min']
+EMSEQ_IDENTITY_SAME_REL = config['emseq-identity']['same-person-relatedness']
+EMSEQ_IDENTITY_DIFF_REL = config['emseq-identity']['different-person-relatedness']
+EMSEQ_SUBJECT_TSV = config.get('emseq-identity', {}).get('subject-tsv', '')
+
 # --- Rule all ---
 rule all:
     input:
@@ -5130,6 +6047,14 @@ rule all:
         ),
         # QC - MultiQC (does NOT prompt inputs to run)
         f"{D_EMSEQ}/qc/multiqc.html",
+        # Sample identity check
+        expand(
+            [
+                f"{D_EMSEQ}/identity/identity.{{emseq_ref_name}}.library_verdicts.tsv",
+                f"{D_EMSEQ}/qc/identity.{{emseq_ref_name}}.multiqc.html",
+            ],
+            emseq_ref_name=EMSEQ_IDENTITY_SITES,
+        ),
 
 # -----------------------------
 # Test aliases (duplicate lib003 as lib003b for unique methylKit sample IDs)
@@ -5172,9 +6097,10 @@ rule symlink_input_fastqs:
         """
 
 # -----------------------------
-# Include module
+# Include modules
 # -----------------------------
 include: "emseq.smk"
+include: "emseq_identity.smk"
 #+end_src
 
 *** Test analysis wrapper
@@ -5243,6 +6169,17 @@ HAP_METRICS = " ".join(config["haplotype"]["metrics"])
 DECONV_GENOME = config["deconv"]["genome-name"]
 DECONV_ATLAS = config["deconv"]["atlas"]
 
+# --- Sample identity check ---
+ENV_EMSEQ_IDENTITY = config['envs']['emseq-identity']
+EMSEQ_IDENTITY_SITES = config['emseq-identity']['sites']
+EMSEQ_IDENTITY_MIN_DEPTH = config['emseq-identity']['min-depth']
+EMSEQ_IDENTITY_K = config['emseq-identity']['k']
+EMSEQ_IDENTITY_P = config['emseq-identity']['p']
+EMSEQ_IDENTITY_N_MIN = config['emseq-identity']['n-min']
+EMSEQ_IDENTITY_SAME_REL = config['emseq-identity']['same-person-relatedness']
+EMSEQ_IDENTITY_DIFF_REL = config['emseq-identity']['different-person-relatedness']
+EMSEQ_SUBJECT_TSV = config.get('emseq-identity', {}).get('subject-tsv', '')
+
 # --- Rule all: analysis targets ---
 rule all:
     input:
@@ -5282,6 +6219,14 @@ rule all:
         # Deconvolution — excluded from test: UXM requires more CpG coverage
         # than chr22 test data provides. Validated on production data.
         # f"{D_EMSEQ}/deconv/uxm_results.csv",
+        # Sample identity check
+        expand(
+            [
+                f"{D_EMSEQ}/identity/identity.{{emseq_ref_name}}.library_verdicts.tsv",
+                f"{D_EMSEQ}/qc/identity.{{emseq_ref_name}}.multiqc.html",
+            ],
+            emseq_ref_name=EMSEQ_IDENTITY_SITES,
+        ),
 
 # Test alias: duplicate lib003 as lib003b for unique methylKit sample IDs
 rule alias_lib003b:
@@ -5318,9 +6263,10 @@ rule symlink_input_fastqs:
         ln -sfr "{input.r2}" "{output.r2}"
         """
 
-# Include both modules
+# Include modules
 include: "emseq.smk"
 include: "emseq_analysis.smk"
+include: "emseq_identity.smk"
 #+end_src
 
 *** Example wrapper
@@ -5444,6 +6390,53 @@ The trimmed reads of each library are aligned with bwa-meth to one reference tha
 Read quality is reported before and after trimming with FastQC, and fastp writes its own trimming report. Coverage is profiled on the filtered alignment with [[https://github.com/brentp/mosdepth][mosdepth]] [cite:@pedersen2018], which gives the depth distribution, the depth within the kept regions, and the share of bases at or above each depth threshold set in the configuration. Alignment statistics come from =samtools stats= and =samtools flagstat= on the filtered alignment.
 
 Methylation by read position is tabulated with =MethylDackel mbias= on the duplicate-marked alignment, before the mapping-quality and region filters. MethylDackel leaves out flagged duplicates by default, so the table excludes them as the calls do. The table gives, for each strand and mate, the methylated and unmethylated calls at each position along the read, which is the form in which a position-dependent bias is looked for in converted libraries [cite:@hansen2012bsmooth]. [[https://github.com/MultiQC/MultiQC][MultiQC]] collects the reports of all libraries into one page.
+*** Sample identity check
+
+An optional module, =workflows/emseq_identity.smk=, compares the genotypes of every pair of libraries in a run and checks them against the sample key, so that a swapped or mislabeled library is found before its group label is used. It runs only in a project whose wrapper includes it.
+
+[[https://github.com/brentp/somalier][Somalier]] 0.3.7 counts the alleles of each library at its published list of 17,766 common SNPs (GRCh38) and compares the genotypes of each pair. Conversion reads an unmethylated C as T, so at a C/T or G/A site an unmethylated reference allele can look like the alternate allele. The module keeps only the transversions, 4,552 sites. A site is genotyped in a library at a read depth of 7 or more, Somalier's default, which the configuration states (=min-depth=). The reads are those of the filtered bwa-meth alignment.
+
+Each pair is called from three values: Somalier's relatedness, the number of shared sites (autosomal sites genotyped in both libraries), and the number of opposite-homozygous sites, where one library is homozygous for the reference allele and the other for the alternate. Two libraries of one person have no such site apart from genotype error.
+
+#+name: tab-identity-calls
+#+caption: Calls of the sample identity check, with k = 1.
+| Shared sites | Opposite-homozygous sites | Relatedness     | Call                |
+|--------------+---------------------------+-----------------+---------------------|
+| fewer than N | any                       | any             | not callable        |
+| N or more    | fewer than k              | 0.8 or more     | same person         |
+| N or more    | k or more                 | 0.3 or less     | not the same person |
+| N or more    | any other combination     | any other value | ambiguous           |
+
+The numbers were measured on prostate plasma EM-seq libraries, 248 libraries of 164 subjects aligned with bwa-meth. The cohort was split into two halves with no person in both, and only the first half, 125 libraries, was used.
+
+- k is one more than the largest opposite-homozygous count among pairs at relatedness 0.952 or more. The count was 0 in all 46 such pairs, which shared 83 to 1,779 sites, so k is 1.
+- p, the opposite-homozygous rate expected of two people, is 0.0587. It is the 5th percentile of the rate over 2,901 pairs of filtered alignments at relatedness 0.296 or less that shared at least 400 sites. The median rate was 0.072. A low percentile covers pairs with a lower rate than most, such as pairs of similar ancestry.
+- N, the minimum number of shared sites, is the larger of two counts. The first is the smallest number of sites at which fewer than one pair of different people in the whole run is expected to show fewer than k opposite-homozygous sites. It rises with the number of pairs, from 63 sites for 10 libraries to 171 for 248. The second is a fixed floor of 31 sites for small runs. The floor was found by repeating the comparison on random subsets of the sites. Among 232,500 such pairs, a pair of different people was called the same person at up to 30 shared sites and at no higher count, and no same-person pair was called different ([[file:results/sample-identity/changes.tsv][changes.tsv]], [[file:results/sample-identity/numbers.json][numbers.json]]).
+
+The relatedness limits of 0.8 and 0.3 come from the whole cohort, where same-person pairs read 0.952 or more and pairs of different people 0.296 or less.
+
+The sample key lists the subject of each library. Each library gets one verdict against it.
+
+- Contradicted: the library is the same person as a library of another subject, or the libraries of its subject fall into two or more groups that are not the same person. In the second case every library of those groups is contradicted, because the genotypes do not show which label is wrong.
+- Confirmed: the library is not contradicted and is the same person as another library of its subject.
+- Unconfirmed: neither, with the reason, for example that its subject has no other library or that none of its pairs is callable.
+- Not in key: the key has no row for the library. Its same-person matches are listed.
+
+An empty list of flagged pairs clears only the confirmed libraries. Without a key, libraries are grouped by their same-person calls and nothing is flagged. Extracts from earlier runs of a cohort can be added, and the check then covers the libraries of all runs. A flagged pair does not stop the workflow. The X and Y read depth of each library relative to its autosomes is reported beside the sex in the key, and no sex is inferred.
+
+The module was run on all 248 libraries, with one batch of 90 as the earlier run, and compared with a Somalier run on the same libraries from [2026-11-18 Wed]. All 19 pairs that disagreed with the key in that run were flagged, and no other pair was. Of the 29,398 pairs called in that run, 28,623 kept their call and 775 shared fewer than 171 sites and were not callable. No pair was ambiguous and no call was reversed. In the second half of the cohort, which played no part in k, p, or the floor, the 8 disagreements were flagged and no other pair. The relatedness limits were set on both halves, so this does not test them. The methylation signature of repeat elements is a label that does not use genotypes, and the highest relatedness among callable second-half pairs that it assigns to different people was 0.204.
+
+The check has these limits.
+
+- A library with failed conversion, or a very shallow one, is not callable. It is unconfirmed and never contradicted.
+- N rises with the size of the run, so a shallow library that is callable in a small run may not be in a large one. In the cohort above, 4 of 87 same-person pairs shared fewer than 171 sites, and five libraries of two subjects were unconfirmed for this reason.
+- A subject with one library among the run and the earlier extracts cannot be checked. A swap between two such subjects is not detected. In the cohort above this held for 82 of 248 libraries.
+- Relatives read near 0.5 and come out ambiguous. The check does not report relatedness between subjects.
+- k was measured on same-person pairs that share up to 1,779 sites. Deeper libraries, such as tissue, share more sites, and one genotype error then makes a same-person pair ambiguous.
+- The transversion restriction, k, p, the floor, and the relatedness limits were measured on plasma cfDNA aligned with bwa-meth at one minimum depth. BISCUIT alignments, tissue, and other depths are untested.
+- Copy-number change of X and Y in plasma with a high tumor fraction shifts the X and Y depths, which can then disagree with the key's sex without a swap.
+- Copy-number change can lower the relatedness of a tumor-rich and a tumor-poor library of one person. Loss of heterozygosity does not turn a homozygous site into the opposite homozygote, which is why the opposite-homozygous count is part of the call.
+
 *** Downstream analysis
 
 Differential methylation is called with methylKit between the two groups of an experiment, which the configuration defines as a list of libraries with a group label for each (=meth-map=). Per-library coverage is normalized, the libraries are united over the CpGs covered in at least a set number of libraries per group, and a difference is tested at each CpG and in windows of a set width. An experiment must have exactly two groups, and the scripts stop otherwise, because the difference that methylKit reports is unreliable with more than two groups. Significant CpGs and windows are annotated with [[https://github.com/rcavalcante/annotatr][annotatr]] for CpG islands, shores, shelves, promoters, exons, and introns.
@@ -10152,6 +11145,378 @@ def test_table_reads_counts_and_skips_missing_libraries(tmp_path):
     assert records[0]["pairs"] == 1e6
     assert math.isclose(records[0]["duplicate_fraction"], 0.05)
     assert math.isclose(records[0]["distinct_at_1M"], 950000, rel_tol=1e-6)
+#+end_src
+
+*** Sample identity check
+
+The numbers of the sample identity check are measured, and its calls compared with an earlier Somalier run, on prostate plasma EM-seq libraries held outside the repository. The results are under [[id:065c6944-8708-4da2-b855-f849dbd669f1][Method]], Sample identity check.
+
+**** Measure k, p, and N_min
+
+#+begin_src python :tangle ./scripts/emseq_validation_identity_numbers.py
+#!/usr/bin/env python3
+"""
+Measure k, p, and N_min of the sample identity check on a cohort of EM-seq libraries.
+
+Usage:
+    emseq_validation_identity_numbers.py LIBRARIES EARLIER_PAIRS BAM_DIR
+        SITES FASTA OUT_DIR [--seed 1] [--jobs 8]
+
+Inputs:
+    LIBRARIES      table with the columns sample_id, batch, and subject
+    EARLIER_PAIRS  pairs.tsv of an earlier `somalier relate` over the cohort,
+                   with sample names that start with the sample_id and "__"
+    BAM_DIR        {sample_id}.bam for every library
+    SITES, FASTA   transversion site file and the reference
+
+Outputs in OUT_DIR:
+    halves.tsv          the half of each library
+    numbers.json        k, p, and N_min with what they were measured on
+    changes.tsv         calls on thinned site files against the full one, by the
+                        pair's shared sites
+    half1/, thin/       Somalier's output
+
+Libraries that the key or an earlier same-person call links stay in one half.
+Only pairs within the first half are read for the three numbers.
+"""
+
+import argparse
+import gzip
+import json
+import os
+import random
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import emseq_identity_calls as ic  # noqa: E402
+
+MIN_DEPTH = 7
+SAME_GENOTYPE = 0.952
+DIFFERENT_GENOTYPE = 0.296
+SAME_LINE = 0.8
+DIFFERENT_LINE = 0.3
+USABLE_SITES = 10  # below this a genotype rests on a failed conversion
+RATE_SITES = 400  # shared sites of a pair whose rate enters p
+SITE_COUNTS = [10, 25, 50, 100, 200, 400, 800, 1600, 2400, 3200]
+SEEDS = [1, 2, 3]
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Measure k, p, and N_min.")
+    parser.add_argument("libraries", type=Path)
+    parser.add_argument("earlier_pairs", type=Path)
+    parser.add_argument("bam_dir", type=Path)
+    parser.add_argument("sites", type=Path)
+    parser.add_argument("fasta", type=Path)
+    parser.add_argument("out_dir", type=Path)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--jobs", type=int, default=8)
+    return parser.parse_args()
+
+
+def linked_sets(names, links) -> list[list[str]]:
+    """Connected sets of names under the links."""
+    root = {n: n for n in names}
+
+    def find(x):
+        while root[x] != x:
+            x = root[x]
+        return x
+
+    for a, b in links:
+        root[find(a)] = find(b)
+    sets = {}
+    for n in sorted(names):
+        sets.setdefault(find(n), []).append(n)
+    return sorted(sets.values())
+
+
+def split_halves(libraries, earlier, seed) -> pd.Series:
+    """Half (1 or 2) of each library; linked libraries share one."""
+    links = [
+        (ids[0], other)
+        for ids in libraries.groupby("subject").sample_id.agg(list)
+        for other in ids[1:]
+    ]
+    same = earlier[(earlier.relatedness >= SAME_GENOTYPE) & (earlier.n >= USABLE_SITES)]
+    links += list(zip(same.a, same.b))
+    sets = linked_sets(list(libraries.sample_id), links)
+    random.Random(seed).shuffle(sets)
+    half, count = {}, 0
+    for names in sets:
+        part = 1 if count < len(libraries) / 2 else 2
+        count += len(names)
+        half.update(dict.fromkeys(names, part))
+    return pd.Series(half, name="half").rename_axis("sample_id")
+
+
+def extract(name, bam, sites, fasta, out_dir) -> Path:
+    path = out_dir / f"{name}.somalier"
+    if not path.exists():
+        subprocess.run(
+            ["somalier", "extract", "-s", sites, "-f", fasta, "-d", out_dir, bam],
+            env={**os.environ, "SOMALIER_SAMPLE_NAME": name},
+            check=True,
+            capture_output=True,
+        )
+    return path
+
+
+def relate(extracts, prefix) -> pd.DataFrame:
+    """All pairs of the extracts at the pinned minimum depth."""
+    command = ["somalier", "relate", "--min-depth", str(MIN_DEPTH), "-o", prefix]
+    subprocess.run(
+        [*command, *extracts],
+        env={**os.environ, "SOMALIER_REPORT_ALL_PAIRS": "1"},
+        check=True,
+        capture_output=True,
+    )
+    pairs, _ = ic.read_relate(f"{prefix}.pairs.tsv", f"{prefix}.samples.tsv")
+    if len(pairs) != len(extracts) * (len(extracts) - 1) // 2:
+        raise ValueError(f"{prefix}: pairs are missing")
+    return pairs.set_index(["library_a", "library_b"])
+
+
+def thin_sites(sites, count, seed, path) -> None:
+    """Write a random subset of the site file's records."""
+    lines = gzip.open(sites, "rt").read().splitlines()
+    head = [x for x in lines if x.startswith("#")]
+    body = [x for x in lines if not x.startswith("#")]
+    keep = sorted(random.Random(seed).sample(range(len(body)), count))
+    text = "\n".join(head + [body[i] for i in keep]) + "\n"
+    subprocess.run(
+        ["bgzip", "-c"], input=text.encode(), stdout=open(path, "wb"), check=True
+    )
+    subprocess.run(["tabix", "-f", "-p", "vcf", path], check=True)
+
+
+def calls_without_minimum(pairs, k) -> pd.Series:
+    return pd.Series(
+        [
+            ic.call_pair(r, o, n, 0, k, SAME_LINE, DIFFERENT_LINE)
+            for r, o, n in zip(
+                pairs.relatedness, pairs.opposite_hom_sites, pairs.shared_sites
+            )
+        ],
+        index=pairs.index,
+    )
+
+
+def measure_k_p(pairs) -> dict:
+    """k and p as defined in the Method text, with the pairs each rests on."""
+    same = pairs[
+        (pairs.relatedness >= SAME_GENOTYPE) & (pairs.shared_sites >= USABLE_SITES)
+    ]
+    other = pairs[
+        (pairs.relatedness <= DIFFERENT_GENOTYPE) & (pairs.shared_sites >= RATE_SITES)
+    ]
+    rate = other.opposite_hom_sites / other.shared_sites
+    return {
+        "same_person_pairs": len(same),
+        "same_person_shared_sites": [
+            int(same.shared_sites.min()),
+            int(same.shared_sites.max()),
+        ],
+        "largest_opposite_hom_count": int(same.opposite_hom_sites.max()),
+        "k": int(same.opposite_hom_sites.max()) + 1,
+        "two_people_pairs": len(other),
+        "p": round(float(np.percentile(rate, 5)), 4),
+        "rate_median": round(float(rate.median()), 4),
+        "rate_min": round(float(rate.min()), 4),
+    }
+
+
+def main() -> int:
+    args = parse_args()
+    out = args.out_dir
+    for d in ("half1", "thin"):
+        (out / d).mkdir(parents=True, exist_ok=True)
+    libraries = pd.read_csv(args.libraries, sep="\t", dtype=str)
+    earlier = pd.read_csv(args.earlier_pairs, sep="\t")
+    earlier["a"] = earlier["#sample_a"].str.split("__").str[0]
+    earlier["b"] = earlier["sample_b"].str.split("__").str[0]
+    half = split_halves(libraries, earlier, args.seed)
+    half.to_csv(out / "halves.tsv", sep="\t")
+    batch = libraries.set_index("sample_id").batch
+    names = sorted(half.index[half == 1])
+    print(f"first half: {len(names)} libraries", file=sys.stderr)
+
+    def extract_all(sites, folder):
+        folder.mkdir(parents=True, exist_ok=True)
+        with ThreadPoolExecutor(args.jobs) as pool:
+            return list(
+                pool.map(
+                    lambda n: extract(
+                        n, args.bam_dir / f"{n}.bam", sites, args.fasta, folder
+                    ),
+                    names,
+                )
+            )
+
+    full = relate(extract_all(args.sites, out / "half1/extract"), out / "half1/relate")
+    later = [n for n in names if batch[n] != "Batch 0"]
+    in_later = [a in later and b in later for a, b in full.index]
+    numbers = {
+        "all_batches": measure_k_p(full),
+        "batches_1_to_3": measure_k_p(full[in_later]),
+    }
+    k = numbers["batches_1_to_3"]["k"]
+
+    reference = calls_without_minimum(full, k)
+    rows = []
+    for count in SITE_COUNTS:
+        for seed in SEEDS:
+            folder = out / "thin" / f"{count}.{seed}"
+            folder.mkdir(exist_ok=True)
+            thin_sites(args.sites, count, seed, folder / "sites.vcf.gz")
+            pairs = relate(
+                extract_all(folder / "sites.vcf.gz", folder / "extract"),
+                folder / "relate",
+            )
+            pairs["site_count"], pairs["seed"] = count, seed
+            pairs["call"] = calls_without_minimum(pairs, k)
+            pairs["full_call"] = reference.reindex(pairs.index)
+            rows.append(pairs.reset_index())
+            print(f"thinned to {count} sites, seed {seed}", file=sys.stderr, flush=True)
+    thinned = pd.concat(rows)
+    opposite = {ic.SAME: ic.DIFFERENT, ic.DIFFERENT: ic.SAME}
+    thinned["wrong_direction"] = thinned.call == thinned.full_call.map(opposite)
+    thinned["ambiguous_change"] = (thinned.call != thinned.full_call) & (
+        (thinned.call == ic.AMBIGUOUS) | (thinned.full_call == ic.AMBIGUOUS)
+    )
+    wrong = thinned[thinned.wrong_direction]
+    n_min = int(wrong.shared_sites.max()) + 1 if len(wrong) else 1
+    edges = [0, 1, 5, 10, 15, 20, 25, 30, 35, 40, 50, 60, 80, 100, 150, 200, 400, 5000]
+    bins = pd.cut(thinned.shared_sites, edges, right=False)
+    by_bin = thinned.groupby([bins, "full_call"], observed=True).agg(
+        pairs=("call", "size"),
+        wrong_direction=("wrong_direction", "sum"),
+        ambiguous_change=("ambiguous_change", "sum"),
+    )
+    by_bin.to_csv(out / "changes.tsv", sep="\t")
+    columns = [
+        "library_a",
+        "library_b",
+        "relatedness",
+        "opposite_hom_sites",
+        "shared_sites",
+    ]
+    wrong[[*columns, "site_count", "seed", "call", "full_call"]].sort_values(
+        "shared_sites"
+    ).to_csv(out / "wrong_direction.tsv", sep="\t", index=False)
+    numbers["n_min"] = {
+        "n_min": n_min,
+        "thinned_pairs": len(thinned),
+        "thinned_pairs_at_or_above": int((thinned.shared_sites >= n_min).sum()),
+        "wrong_direction_pairs": len(wrong),
+    }
+    numbers["first_half_libraries"] = len(names)
+    (out / "numbers.json").write_text(json.dumps(numbers, indent=1) + "\n")
+    print(json.dumps(numbers, indent=1), by_bin.to_string(), sep="\n", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+#+end_src
+
+**** Wrapper
+
+The wrapper runs the identity module alone. A cohort processed in several batches is run once per set of batches, and the later run reads the extracts of the earlier one (=earlier-dir=, =earlier-batches=).
+
+#+begin_src snakemake :tangle ./workflows/identity_validation.smk
+# identity_validation.smk: the sample identity module alone, on BAMs made elsewhere
+# Tangled from emseq.org; do not edit directly.
+#
+# The config is given on the command line (--configfile) and stays outside the
+# repository with the library table, which holds sample IDs. The table has the
+# columns sample_id, subject, batch, bam, and dedup_bam (empty when a library has
+# no BAM with X and Y reads); a BAM is a local path or a gs:// path.
+import csv
+import os
+
+def resolve_config_paths(config_dict):
+    for k, v in config_dict.items():
+        if isinstance(v, str):
+            config_dict[k] = os.path.expandvars(os.path.expanduser(v))
+        elif isinstance(v, dict):
+            resolve_config_paths(v)
+        elif isinstance(v, list):
+            config_dict[k] = [os.path.expandvars(os.path.expanduser(i)) if isinstance(i, str) else i for i in v]
+
+resolve_config_paths(config)
+
+workflow.global_resources.setdefault("concurrency", int(config.get("available-concurrency", 100)))
+
+# --- Repositories and data directories ---
+R_EMSEQ = config['repos']['emseq']
+D_DATA = config['main-data-dir']
+D_EMSEQ = f"{D_DATA}/emseq"
+D_REF = config['ref-dir']
+D_LOGS = f"{D_DATA}/logs"
+D_BENCHMARK = f"{D_DATA}/benchmark"
+
+# --- Libraries ---
+with open(config["libraries-tsv"], newline="") as handle:
+    _rows = list(csv.DictReader(handle, delimiter="\t"))
+_bam = {r["sample_id"]: r["bam"] for r in _rows}
+_dedup_bam = {r["sample_id"]: r["dedup_bam"] for r in _rows}
+emseq_library_ids = [r["sample_id"] for r in _rows if r["batch"] in config["run-batches"]]
+_earlier_dir = config.get("earlier-dir", "")
+
+# --- Sample identity check ---
+ENV_EMSEQ_IDENTITY = config['envs']['emseq-identity']
+EMSEQ_IDENTITY_SITES = config['emseq-identity']['sites']
+EMSEQ_IDENTITY_MIN_DEPTH = config['emseq-identity']['min-depth']
+EMSEQ_IDENTITY_K = config['emseq-identity']['k']
+EMSEQ_IDENTITY_P = config['emseq-identity']['p']
+EMSEQ_IDENTITY_N_MIN = config['emseq-identity']['n-min']
+EMSEQ_IDENTITY_SAME_REL = config['emseq-identity']['same-person-relatedness']
+EMSEQ_IDENTITY_DIFF_REL = config['emseq-identity']['different-person-relatedness']
+EMSEQ_SUBJECT_TSV = f"{D_DATA}/subjects.tsv"
+# Extracts that an earlier run of this wrapper made for the other batches
+EMSEQ_IDENTITY_EARLIER = {
+    r["sample_id"]: f"{_earlier_dir}/{r['sample_id']}.{ref}.somalier"
+    for r in _rows
+    for ref in EMSEQ_IDENTITY_SITES
+    if _earlier_dir and r["batch"] in config["earlier-batches"]
+}
+
+def EMSEQ_IDENTITY_BAM(library_id):
+    return _bam[library_id]
+
+def EMSEQ_IDENTITY_DEDUP_BAM(library_id):
+    return _dedup_bam[library_id] or None
+
+rule all:
+    input:
+        expand(
+            [
+                f"{D_EMSEQ}/identity/identity.{{emseq_ref_name}}.library_verdicts.tsv",
+                f"{D_EMSEQ}/qc/identity.{{emseq_ref_name}}.multiqc.html",
+            ],
+            emseq_ref_name=EMSEQ_IDENTITY_SITES,
+        ),
+
+rule identity_validation_subjects:
+    message: "Subject file of the identity module, from the library table"
+    input:
+        config["libraries-tsv"],
+    output:
+        EMSEQ_SUBJECT_TSV,
+    run:
+        with open(output[0], "w") as out:
+            print("library_id", "subject", sep="\t", file=out)
+            for r in _rows:
+                print(r["sample_id"], r["subject"], sep="\t", file=out)
+
+include: "emseq_identity.smk"
 #+end_src
 
 ** Reference

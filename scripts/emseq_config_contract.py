@@ -21,6 +21,10 @@ from typing import Any, Optional
 
 _RULE_RE = re.compile(r"^(rule|checkpoint)\b")
 
+# Checked only for wrappers that include this module
+IDENTITY_MODULE = "emseq_identity.smk"
+IDENTITY_VARIABLES = ["EMSEQ_IDENTITY_SITES", "EMSEQ_IDENTITY_MIN_DEPTH", "EMSEQ_SUBJECT_TSV"]
+
 
 @dataclass(frozen=True)
 class ConfigPath:
@@ -45,6 +49,10 @@ class Contract:
     incomplete: bool = False
     warnings: list[str] = field(default_factory=list)
     baked_in: dict[str, Any] = field(default_factory=dict)
+    # Identity module only: variable name -> config path the wrapper assigns to
+    # it (None when the value is not a config key), and variables not assigned
+    identity_keys: dict[str, Optional[tuple[str, ...]]] = field(default_factory=dict)
+    unassigned: list[str] = field(default_factory=list)
 
 
 class _DynamicKey(Exception):
@@ -240,8 +248,32 @@ def build_contract(wrapper_path) -> Contract:
             continue
         contract.paths.extend(
             extract_alias_subkeys(mod.read_text(), aliases, mod.name))
+    if any(mod.name == IDENTITY_MODULE for mod in includes):
+        assigned = _assigned_config_keys(preamble)
+        contract.identity_keys = {v: assigned.get(v) for v in IDENTITY_VARIABLES}
+        contract.unassigned = [v for v in IDENTITY_VARIABLES if v not in assigned]
     _dedupe(contract)
     return contract
+
+
+def _assigned_config_keys(preamble_src: str) -> dict[str, Optional[tuple[str, ...]]]:
+    """Every assigned name with the config path its value reads, None for any other value."""
+    out: dict[str, Optional[tuple[str, ...]]] = {}
+    for node in ast.walk(ast.parse(preamble_src)):
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)):
+            continue
+        path = None
+        if isinstance(node.value, ast.Subscript):
+            try:
+                path = _literal_subscript_chain(node.value)
+            except _DynamicKey:
+                pass
+        elif isinstance(node.value, ast.Call):
+            got = _config_get_call(node.value)
+            path = got[0] if got else None
+        out[node.targets[0].id] = tuple(path) if path else None
+    return out
 
 
 _INCLUDE_RE = re.compile(r"""^\s*include:\s*['"]([^'"]+)['"]""")
@@ -388,13 +420,52 @@ def _present(cfg, path: tuple[str, ...]) -> bool:
     return True
 
 
+def _get(cfg, path: Optional[tuple[str, ...]]):
+    """Value at path, or None when the path is None or absent."""
+    if path is None or not _present(cfg, path):
+        return None
+    for seg in path:
+        cfg = cfg[seg]
+    return cfg
+
+
+def _identity_violations(contract: Contract, cfg: dict) -> list[Violation]:
+    """Check the site files and the sample key of a wrapper with the identity module."""
+    out = [Violation("error", (name,),
+                     f"wrapper includes {IDENTITY_MODULE} but does not assign {name}")
+           for name in contract.unassigned]
+    path = contract.identity_keys.get("EMSEQ_IDENTITY_SITES")
+    sites = _get(cfg, path)
+    if sites is not None and not (isinstance(sites, dict) and sites):
+        out.append(Violation("error", path,
+            f"{_dotted(path)} must map each human reference to a site file"))
+    elif sites:
+        for ref, source in sites.items():
+            if not source or not ("://" in str(source) or os.path.exists(source)):
+                out.append(Violation("error", path + (ref,),
+                    f"{_dotted(path)}.{ref}: site file not found: {source}"))
+    path = contract.identity_keys.get("EMSEQ_SUBJECT_TSV")
+    key = _get(cfg, path)
+    if key:
+        if not os.path.exists(key):
+            out.append(Violation("error", path, f"{_dotted(path)}: file not found: {key}"))
+        else:
+            with open(key) as handle:
+                header = handle.readline().rstrip("\r\n").split("\t")
+            lacking = [c for c in ("library_id", "subject") if c not in header]
+            if lacking:
+                out.append(Violation("error", path,
+                    f"{_dotted(path)}: {key} lacks the column(s) {', '.join(lacking)}"))
+    return out
+
+
 def validate_config(contract: Contract, cfg: dict) -> list[Violation]:
     """Check cfg against contract; return ALL violations without short-circuiting.
 
     Wildcard handling: if a parent mapping is absent, report once and skip
     per-entry checks to avoid double-counting.
     """
-    violations: list[Violation] = []
+    violations: list[Violation] = _identity_violations(contract, cfg)
     for p in contract.paths:
         if "*" not in p.path:
             if p.requiredness == "mandatory":

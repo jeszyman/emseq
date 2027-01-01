@@ -1,0 +1,35 @@
+{
+ "all_batches": {
+  "same_person_pairs": 46,
+  "same_person_shared_sites": [
+   83,
+   1779
+  ],
+  "largest_opposite_hom_count": 0,
+  "k": 1,
+  "two_people_pairs": 6143,
+  "p": 0.0571,
+  "rate_median": 0.0723,
+  "rate_min": 0.0388
+ },
+ "batches_1_to_3": {
+  "same_person_pairs": 18,
+  "same_person_shared_sites": [
+   643,
+   1779
+  ],
+  "largest_opposite_hom_count": 0,
+  "k": 1,
+  "two_people_pairs": 2901,
+  "p": 0.0587,
+  "rate_median": 0.072,
+  "rate_min": 0.0441
+ },
+ "n_min": {
+  "n_min": 31,
+  "thinned_pairs": 232500,
+  "thinned_pairs_at_or_above": 121531,
+  "wrong_direction_pairs": 4521
+ },
+ "first_half_libraries": 125
+}

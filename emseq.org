@@ -356,7 +356,7 @@ See [[id:93585550-c78e-45e1-8adc-92b4efbebbae][Generate test data test]]
 :export_file_name: README
 :END:
 
-The EM-seq repository provides two modular Snakemake workflows for enzymatic methylation sequencing data. Both are designed to be included from a project-specific wrapper Snakefile that defines samples, references, and resource limits.
+The EM-seq repository provides two modular Snakemake workflows for enzymatic methylation sequencing data, and an optional module that checks sample identity. All are designed to be included from a project-specific wrapper Snakefile that defines samples, references, and resource limits.
 
 **** Configuration
 
@@ -523,12 +523,13 @@ meth-map:
 
 ***** Conda environments
 
-Four conda environment YAMLs are provided in =config/=. Wrappers reference them by relative path. When running with =--use-conda=, Snakemake creates isolated prefix-based environments from these files.
+Five conda environment YAMLs are provided in =config/=. Wrappers reference them by relative path. When running with =--use-conda=, Snakemake creates isolated prefix-based environments from these files.
 
 | =emseq-conda-env.yaml=     | Core tools: samtools, mosdepth, R packages |
 | =methylkit-conda-env.yaml= | R/methylKit, annotatr, GenomicRanges       |
 | =haplotype-conda-env.yaml= | mhaptk (Java), htslib, pytabix             |
 | =deconv-conda-env.yaml=    | wgbs_tools and UXM dependencies            |
+| =emseq-identity-conda-env.yaml= | Somalier, samtools, pandas, MultiQC   |
 
 ***** Analysis module setup
 
@@ -653,6 +654,8 @@ The wrapper assigns all variables before =include: "emseq.smk"= (see the Wrapper
 | =emseq/qc/mosdepth_{lib}.{ref}.{aligner}.mosdepth.summary.txt=   | Coverage depth summary with threshold and quantization tracks                         |
 | =emseq/qc/{lib}_emseq_fastp.{html,json}=                         | Fastp trimming report                                                                 |
 | =emseq/qc/multiqc.html=                                          | Aggregated QC report across all samples                                               |
+| =emseq/identity/identity.{ref}.library_verdicts.tsv=               | Verdict of each library against the sample key, with the reason             |
+| =emseq/identity/identity.{ref}.flagged_pairs.tsv=                  | Pairs of libraries that disagree with the sample key                        |
 
 **** =emseq_analysis.smk= — Downstream Analysis
 
@@ -694,6 +697,32 @@ External tool repositories must be cloned before running (see =tools/setup_repos
 | =emseq/deconv/{lib}.{ref}.{aligner}.chr.beta=          | Per-CpG average methylation (wgbs_tools beta format)                    |
 | =emseq/deconv/uxm_results.csv=                         | Cell-type-of-origin deconvolution fractions across all samples          |
 
+**** =emseq_identity.smk=: Sample Identity Check (optional)
+
+Filtered BAMs and a sample key in, pairs and libraries that disagree with the key out. The method, its numbers, and its limits are in [[file:METHOD.md][METHOD.md]], Sample identity check.
+
+***** Wrapper variables
+
+The wrapper assigns these, in addition to the core variables, before =include: "emseq_identity.smk"=, and adds the outputs it wants to =rule all=. =workflows/test.smk= is a working example, and =config/test.yaml= holds the measured values.
+
+| =ENV_EMSEQ_IDENTITY=                                     | Conda environment YAML path                                                                        |
+| =EMSEQ_IDENTITY_SITES=                                   | Dict mapping each human reference to a Somalier site file (path or URL) with its chromosome names  |
+| =EMSEQ_IDENTITY_MIN_DEPTH=                               | Least read depth of a genotyped site (measured at 7)                                               |
+| =EMSEQ_IDENTITY_K=, =EMSEQ_IDENTITY_P=, =EMSEQ_IDENTITY_N_MIN= | k, p, and the fixed floor of N (1, 0.0587, 31)                                                     |
+| =EMSEQ_IDENTITY_SAME_REL=, =EMSEQ_IDENTITY_DIFF_REL=       | Relatedness limits of the two calls (0.8, 0.3)                                                     |
+| =EMSEQ_SUBJECT_TSV=                                      | Sample key with the columns =library_id=, =subject=, and an optional =sex=; an empty string for none |
+| =EMSEQ_IDENTITY_EARLIER=                                 | Optional. Dict mapping the libraries of earlier runs to their =.somalier= files                      |
+| =EMSEQ_IDENTITY_BAM=, =EMSEQ_IDENTITY_DEDUP_BAM=           | Optional. Functions from a library ID to a BAM, local or =gs://=, in place of the pipeline's own      |
+
+***** Outputs
+
+| =emseq/identity/identity.{ref}.library_verdicts.tsv= | One verdict per library (contradicted, confirmed, unconfirmed, not in key) with its reason |
+| =emseq/identity/identity.{ref}.flagged_pairs.tsv=    | Pairs whose call disagrees with the sample key                                             |
+| =emseq/identity/identity.{ref}.pair_calls.tsv=       | Relatedness, opposite-homozygous sites, shared sites, and call of every pair               |
+| =emseq/identity/identity.{ref}.libraries.tsv=        | Genotyped sites, their depth, and X and Y depth ratios beside the key's sex                |
+| =emseq/identity/{lib}.{ref}.somalier=                | Allele counts of one library, which a later run can read as an earlier extract             |
+| =emseq/qc/identity.{ref}.multiqc.html=               | MultiQC report of Somalier's relatedness tables                                            |
+
 **** Testing
 
 The repository includes in-repo test data and wrapper Snakefiles for both modules. Test data consists of real EM-seq reads subsetted to chr22 with matching spike-in references (pUC19, Lambda), blacklist regions, and analysis references (CpG sites, MHB blocks).
@@ -702,6 +731,7 @@ The repository includes in-repo test data and wrapper Snakefiles for both module
 
 - =workflows/test.smk= — tests the core module (=emseq.smk=) end-to-end: FASTQ → trimming → alignment (BWA-meth + Biscuit) → dedup → filter → methylation calling → QC
 - =workflows/test-analysis.smk= — tests the analysis module (=emseq_analysis.smk=): DMR calling → annotation
+- Both wrappers include the sample identity module. After a run of =workflows/test.smk=, =python tests/check_identity_outputs.py config/test.yaml= checks its outputs
 - =config/test.yaml= — shared test configuration defining samples, references, experiments, and conda environments
 
 To run locally:
@@ -754,6 +784,7 @@ python3 ~/repos/html/scripts/emacs_export_header_to_markdown.py --org_file ~/rep
   - [2026-11-22 Sun] Methylation calling for the sample and for the spike-in controls excludes the first five bases of read 2 by default (=--nOT 0,0,0,5 --nOB 0,0,5,0=). Tables made before this change count those bases.
   - [2026-11-24 Tue] =emseq_dedup= gives its name sort and its coordinate sort separate samtools temporary-file prefixes; with one shared prefix the two sorts in the pipe collided at production depth ("File exists"). =EMSEQ_PAIR_FILTER= compares the strand bits of the two mates as true or false; from [2026-09-25 Fri] to this date it kept one mate and dropped the other when both mates mapped to the reverse strand (flags 113 and 177).
   - [2026-11-25 Wed] The controls are aligned to one reference that holds the sample genome and every control (=emseq_align_bwameth_spike=), and =emseq_split_spike= writes the alignments of each control. Aligned to pUC19 alone, sample reads were counted as pUC19 and lowered its methylation (82.8% against 96.9% in 10.1 million trimmed read pairs of one sheared-DNA library). *Breaking:* wrappers must define =spike_host_ref=, the sample reference that the controls are aligned together with, and the combined reference is indexed once (about 2.3 hours for hg38 with =bwa-mem2 index=). Sample results are unchanged. The control tables of a project made before this change have the same names and count sample reads, so delete the files in =emseq/spike/= before the next run.
+  - [2026-12-31 Thu] Added the optional module =workflows/emseq_identity.smk=, which compares the SNP genotypes of every pair of libraries and checks them against the sample key. It has its own conda environment, and a wrapper that does not include it plans the same jobs as before.
 - wf/emseq/v5.1.0
   - [2026-04-07 Mon] Parameterized =align_method= in modules:
     - New required wrapper variable =emseq_align_methods= — list of alignment methods to run. Replaces hardcoded =["biscuit","bwa_meth"]= in =emseq_multiqc= and =emseq_analysis_uxm_deconv= rules.
@@ -6359,6 +6390,53 @@ The trimmed reads of each library are aligned with bwa-meth to one reference tha
 Read quality is reported before and after trimming with FastQC, and fastp writes its own trimming report. Coverage is profiled on the filtered alignment with [[https://github.com/brentp/mosdepth][mosdepth]] [cite:@pedersen2018], which gives the depth distribution, the depth within the kept regions, and the share of bases at or above each depth threshold set in the configuration. Alignment statistics come from =samtools stats= and =samtools flagstat= on the filtered alignment.
 
 Methylation by read position is tabulated with =MethylDackel mbias= on the duplicate-marked alignment, before the mapping-quality and region filters. MethylDackel leaves out flagged duplicates by default, so the table excludes them as the calls do. The table gives, for each strand and mate, the methylated and unmethylated calls at each position along the read, which is the form in which a position-dependent bias is looked for in converted libraries [cite:@hansen2012bsmooth]. [[https://github.com/MultiQC/MultiQC][MultiQC]] collects the reports of all libraries into one page.
+*** Sample identity check
+
+An optional module, =workflows/emseq_identity.smk=, compares the genotypes of every pair of libraries in a run and checks them against the sample key, so that a swapped or mislabeled library is found before its group label is used. It runs only in a project whose wrapper includes it.
+
+[[https://github.com/brentp/somalier][Somalier]] 0.3.7 counts the alleles of each library at its published list of 17,766 common SNPs (GRCh38) and compares the genotypes of each pair. Conversion reads an unmethylated C as T, so at a C/T or G/A site an unmethylated reference allele can look like the alternate allele. The module keeps only the transversions, 4,552 sites. A site is genotyped in a library at a read depth of 7 or more, Somalier's default, which the configuration states (=min-depth=). The reads are those of the filtered bwa-meth alignment.
+
+Each pair is called from three values: Somalier's relatedness, the number of shared sites (autosomal sites genotyped in both libraries), and the number of opposite-homozygous sites, where one library is homozygous for the reference allele and the other for the alternate. Two libraries of one person have no such site apart from genotype error.
+
+#+name: tab-identity-calls
+#+caption: Calls of the sample identity check, with k = 1.
+| Shared sites | Opposite-homozygous sites | Relatedness     | Call                |
+|--------------+---------------------------+-----------------+---------------------|
+| fewer than N | any                       | any             | not callable        |
+| N or more    | fewer than k              | 0.8 or more     | same person         |
+| N or more    | k or more                 | 0.3 or less     | not the same person |
+| N or more    | any other combination     | any other value | ambiguous           |
+
+The numbers were measured on prostate plasma EM-seq libraries, 248 libraries of 164 subjects aligned with bwa-meth. The cohort was split into two halves with no person in both, and only the first half, 125 libraries, was used.
+
+- k is one more than the largest opposite-homozygous count among pairs at relatedness 0.952 or more. The count was 0 in all 46 such pairs, which shared 83 to 1,779 sites, so k is 1.
+- p, the opposite-homozygous rate expected of two people, is 0.0587. It is the 5th percentile of the rate over 2,901 pairs of filtered alignments at relatedness 0.296 or less that shared at least 400 sites. The median rate was 0.072. A low percentile covers pairs with a lower rate than most, such as pairs of similar ancestry.
+- N, the minimum number of shared sites, is the larger of two counts. The first is the smallest number of sites at which fewer than one pair of different people in the whole run is expected to show fewer than k opposite-homozygous sites. It rises with the number of pairs, from 63 sites for 10 libraries to 171 for 248. The second is a fixed floor of 31 sites for small runs. The floor was found by repeating the comparison on random subsets of the sites. Among 232,500 such pairs, a pair of different people was called the same person at up to 30 shared sites and at no higher count, and no same-person pair was called different ([[file:results/sample-identity/changes.tsv][changes.tsv]], [[file:results/sample-identity/numbers.json][numbers.json]]).
+
+The relatedness limits of 0.8 and 0.3 come from the whole cohort, where same-person pairs read 0.952 or more and pairs of different people 0.296 or less.
+
+The sample key lists the subject of each library. Each library gets one verdict against it.
+
+- Contradicted: the library is the same person as a library of another subject, or the libraries of its subject fall into two or more groups that are not the same person. In the second case every library of those groups is contradicted, because the genotypes do not show which label is wrong.
+- Confirmed: the library is not contradicted and is the same person as another library of its subject.
+- Unconfirmed: neither, with the reason, for example that its subject has no other library or that none of its pairs is callable.
+- Not in key: the key has no row for the library. Its same-person matches are listed.
+
+An empty list of flagged pairs clears only the confirmed libraries. Without a key, libraries are grouped by their same-person calls and nothing is flagged. Extracts from earlier runs of a cohort can be added, and the check then covers the libraries of all runs. A flagged pair does not stop the workflow. The X and Y read depth of each library relative to its autosomes is reported beside the sex in the key, and no sex is inferred.
+
+The module was run on all 248 libraries, with one batch of 90 as the earlier run, and compared with a Somalier run on the same libraries from [2026-11-18 Wed]. All 19 pairs that disagreed with the key in that run were flagged, and no other pair was. Of the 29,398 pairs called in that run, 28,623 kept their call and 775 shared fewer than 171 sites and were not callable. No pair was ambiguous and no call was reversed. In the second half of the cohort, which played no part in k, p, or the floor, the 8 disagreements were flagged and no other pair. The relatedness limits were set on both halves, so this does not test them. The methylation signature of repeat elements is a label that does not use genotypes, and the highest relatedness among callable second-half pairs that it assigns to different people was 0.204.
+
+The check has these limits.
+
+- A library with failed conversion, or a very shallow one, is not callable. It is unconfirmed and never contradicted.
+- N rises with the size of the run, so a shallow library that is callable in a small run may not be in a large one. In the cohort above, 4 of 87 same-person pairs shared fewer than 171 sites, and five libraries of two subjects were unconfirmed for this reason.
+- A subject with one library among the run and the earlier extracts cannot be checked. A swap between two such subjects is not detected. In the cohort above this held for 82 of 248 libraries.
+- Relatives read near 0.5 and come out ambiguous. The check does not report relatedness between subjects.
+- k was measured on same-person pairs that share up to 1,779 sites. Deeper libraries, such as tissue, share more sites, and one genotype error then makes a same-person pair ambiguous.
+- The transversion restriction, k, p, the floor, and the relatedness limits were measured on plasma cfDNA aligned with bwa-meth at one minimum depth. BISCUIT alignments, tissue, and other depths are untested.
+- Copy-number change of X and Y in plasma with a high tumor fraction shifts the X and Y depths, which can then disagree with the key's sex without a swap.
+- Copy-number change can lower the relatedness of a tumor-rich and a tumor-poor library of one person. Loss of heterozygosity does not turn a homozygous site into the opposite homozygote, which is why the opposite-homozygous count is part of the call.
+
 *** Downstream analysis
 
 Differential methylation is called with methylKit between the two groups of an experiment, which the configuration defines as a list of libraries with a group label for each (=meth-map=). Per-library coverage is normalized, the libraries are united over the CpGs covered in at least a set number of libraries per group, and a difference is tested at each CpG and in windows of a set width. An experiment must have exactly two groups, and the scripts stop otherwise, because the difference that methylKit reports is unreliable with more than two groups. Significant CpGs and windows are annotated with [[https://github.com/rcavalcante/annotatr][annotatr]] for CpG islands, shores, shelves, promoters, exons, and introns.

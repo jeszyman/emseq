@@ -69,6 +69,96 @@ Read quality is reported before and after trimming with FastQC, and fastp writes
 Methylation by read position is tabulated with `MethylDackel mbias` on the duplicate-marked alignment, before the mapping-quality and region filters. MethylDackel leaves out flagged duplicates by default, so the table excludes them as the calls do. The table gives, for each strand and mate, the methylated and unmethylated calls at each position along the read, which is the form in which a position-dependent bias is looked for in converted libraries (<a href="#citeproc_bib_item_5">Hansen, Langmead, and Irizarry 2012</a>). [MultiQC](https://github.com/MultiQC/MultiQC) collects the reports of all libraries into one page.  
 
 
+# Sample identity check
+
+An optional module, `workflows/emseq_identity.smk`, compares the genotypes of every pair of libraries in a run and checks them against the sample key, so that a swapped or mislabeled library is found before its group label is used. It runs only in a project whose wrapper includes it.  
+
+[Somalier](https://github.com/brentp/somalier) 0.3.7 counts the alleles of each library at its published list of 17,766 common SNPs (GRCh38) and compares the genotypes of each pair. Conversion reads an unmethylated C as T, so at a C/T or G/A site an unmethylated reference allele can look like the alternate allele. The module keeps only the transversions, 4,552 sites. A site is genotyped in a library at a read depth of 7 or more, Somalier's default, which the configuration states (`min-depth`). The reads are those of the filtered bwa-meth alignment.  
+
+Each pair is called from three values: Somalier's relatedness, the number of shared sites (autosomal sites genotyped in both libraries), and the number of opposite-homozygous sites, where one library is homozygous for the reference allele and the other for the alternate. Two libraries of one person have no such site apart from genotype error.  
+
+<table id="tab-identity-calls" border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Shared sites</th>
+<th scope="col" class="org-left">Opposite-homozygous sites</th>
+<th scope="col" class="org-left">Relatedness</th>
+<th scope="col" class="org-left">Call</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">fewer than N</td>
+<td class="org-left">any</td>
+<td class="org-left">any</td>
+<td class="org-left">not callable</td>
+</tr>
+
+<tr>
+<td class="org-left">N or more</td>
+<td class="org-left">fewer than k</td>
+<td class="org-left">0.8 or more</td>
+<td class="org-left">same person</td>
+</tr>
+
+<tr>
+<td class="org-left">N or more</td>
+<td class="org-left">k or more</td>
+<td class="org-left">0.3 or less</td>
+<td class="org-left">not the same person</td>
+</tr>
+
+<tr>
+<td class="org-left">N or more</td>
+<td class="org-left">any other combination</td>
+<td class="org-left">any other value</td>
+<td class="org-left">ambiguous</td>
+</tr>
+</tbody>
+</table>
+
+*Table 1: Calls of the sample identity check, with k = 1.*
+
+The numbers were measured on prostate plasma EM-seq libraries, 248 libraries of 164 subjects aligned with bwa-meth. The cohort was split into two halves with no person in both, and only the first half, 125 libraries, was used.  
+
+-   k is one more than the largest opposite-homozygous count among pairs at relatedness 0.952 or more. The count was 0 in all 46 such pairs, which shared 83 to 1,779 sites, so k is 1.
+-   p, the opposite-homozygous rate expected of two people, is 0.0587. It is the 5th percentile of the rate over 2,901 pairs of filtered alignments at relatedness 0.296 or less that shared at least 400 sites. The median rate was 0.072. A low percentile covers pairs with a lower rate than most, such as pairs of similar ancestry.
+-   N, the minimum number of shared sites, is the larger of two counts. The first is the smallest number of sites at which fewer than one pair of different people in the whole run is expected to show fewer than k opposite-homozygous sites. It rises with the number of pairs, from 63 sites for 10 libraries to 171 for 248. The second is a fixed floor of 31 sites for small runs. The floor was found by repeating the comparison on random subsets of the sites. Among 232,500 such pairs, a pair of different people was called the same person at up to 30 shared sites and at no higher count, and no same-person pair was called different ([changes.tsv](results/sample-identity/changes.tsv), [numbers.json](results/sample-identity/numbers.json)).
+
+The relatedness limits of 0.8 and 0.3 come from the whole cohort, where same-person pairs read 0.952 or more and pairs of different people 0.296 or less.  
+
+The sample key lists the subject of each library. Each library gets one verdict against it.  
+
+-   Contradicted: the library is the same person as a library of another subject, or the libraries of its subject fall into two or more groups that are not the same person. In the second case every library of those groups is contradicted, because the genotypes do not show which label is wrong.
+-   Confirmed: the library is not contradicted and is the same person as another library of its subject.
+-   Unconfirmed: neither, with the reason, for example that its subject has no other library or that none of its pairs is callable.
+-   Not in key: the key has no row for the library. Its same-person matches are listed.
+
+An empty list of flagged pairs clears only the confirmed libraries. Without a key, libraries are grouped by their same-person calls and nothing is flagged. Extracts from earlier runs of a cohort can be added, and the check then covers the libraries of all runs. A flagged pair does not stop the workflow. The X and Y read depth of each library relative to its autosomes is reported beside the sex in the key, and no sex is inferred.  
+
+The module was run on all 248 libraries, with one batch of 90 as the earlier run, and compared with a Somalier run on the same libraries from <span class="timestamp-wrapper"><span class="timestamp">[2026-11-18 Wed]</span></span>. All 19 pairs that disagreed with the key in that run were flagged, and no other pair was. Of the 29,398 pairs called in that run, 28,623 kept their call and 775 shared fewer than 171 sites and were not callable. No pair was ambiguous and no call was reversed. In the second half of the cohort, which played no part in k, p, or the floor, the 8 disagreements were flagged and no other pair. The relatedness limits were set on both halves, so this does not test them. The methylation signature of repeat elements is a label that does not use genotypes, and the highest relatedness among callable second-half pairs that it assigns to different people was 0.204.  
+
+The check has these limits.  
+
+-   A library with failed conversion, or a very shallow one, is not callable. It is unconfirmed and never contradicted.
+-   N rises with the size of the run, so a shallow library that is callable in a small run may not be in a large one. In the cohort above, 4 of 87 same-person pairs shared fewer than 171 sites, and five libraries of two subjects were unconfirmed for this reason.
+-   A subject with one library among the run and the earlier extracts cannot be checked. A swap between two such subjects is not detected. In the cohort above this held for 82 of 248 libraries.
+-   Relatives read near 0.5 and come out ambiguous. The check does not report relatedness between subjects.
+-   k was measured on same-person pairs that share up to 1,779 sites. Deeper libraries, such as tissue, share more sites, and one genotype error then makes a same-person pair ambiguous.
+-   The transversion restriction, k, p, the floor, and the relatedness limits were measured on plasma cfDNA aligned with bwa-meth at one minimum depth. BISCUIT alignments, tissue, and other depths are untested.
+-   Copy-number change of X and Y in plasma with a high tumor fraction shifts the X and Y depths, which can then disagree with the key's sex without a swap.
+-   Copy-number change can lower the relatedness of a tumor-rich and a tumor-poor library of one person. Loss of heterozygosity does not turn a homozygous site into the opposite homozygote, which is why the opposite-homozygous count is part of the call.
+
+
 # Downstream analysis
 
 Differential methylation is called with methylKit between the two groups of an experiment, which the configuration defines as a list of libraries with a group label for each (`meth-map`). Per-library coverage is normalized, the libraries are united over the CpGs covered in at least a set number of libraries per group, and a difference is tested at each CpG and in windows of a set width. An experiment must have exactly two groups, and the scripts stop otherwise, because the difference that methylKit reports is unreliable with more than two groups. Significant CpGs and windows are annotated with [annotatr](https://github.com/rcavalcante/annotatr) for CpG islands, shores, shelves, promoters, exons, and introns.  
@@ -80,7 +170,7 @@ Tissue-of-origin fractions are estimated with UXM against a reference atlas of c
 
 # Pipeline outputs
 
-The files a library or an experiment produces are listed in [Table 1](#tab-outputs). Paths are relative to the data directory set in the configuration, and the placeholders stand for the library, the reference, the aligner, and the experiment.  
+The files a library or an experiment produces are listed in [Table 2](#tab-outputs). Paths are relative to the data directory set in the configuration, and the placeholders stand for the library, the reference, the aligner, and the experiment.  
 
 <table id="tab-outputs" border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
 <colgroup>
@@ -167,7 +257,7 @@ The files a library or an experiment produces are listed in [Table 1](#tab-outpu
 </tbody>
 </table>
 
-*Table 1: Output files of the core processing and the downstream analysis.*
+*Table 2: Output files of the core processing and the downstream analysis.*
 
 
 <a id="design-decisions"></a>
@@ -246,7 +336,7 @@ Differential methylation compares two groups. A design with more groups is run a
 
 # Prior work
 
-The pipeline assembles published tools, and its processing follows the NEB pipeline most closely. [Table 2](#tab-prior-work) sets it beside the pipelines in common use for EM-seq.  
+The pipeline assembles published tools, and its processing follows the NEB pipeline most closely. [Table 3](#tab-prior-work) sets it beside the pipelines in common use for EM-seq.  
 
 <table id="tab-prior-work" border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
 <colgroup>
@@ -297,7 +387,7 @@ The pipeline assembles published tools, and its processing follows the NEB pipel
 </tbody>
 </table>
 
-*Table 2: Read-end handling, alignment, and calling in pipelines used for EM-seq.*
+*Table 3: Read-end handling, alignment, and calling in pipelines used for EM-seq.*
 
 The pipeline differs from the NEB pipeline at read ends, where it counts all positions. The tools it calls are bwa-meth, BISCUIT (<a href="#citeproc_bib_item_14">Zhou et al. 2024</a>), MethylDackel, dupsifter, methylKit (<a href="#citeproc_bib_item_1">Akalin et al. 2012</a>), mosdepth (<a href="#citeproc_bib_item_11">Pedersen and Quinlan 2018</a>), and wgbstools (<a href="#citeproc_bib_item_8">Loyfer, Rosenski, and Kaplan 2026</a>).  
 
